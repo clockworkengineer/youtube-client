@@ -602,3 +602,47 @@ async fn test_retry_transient_then_succeed() {
     assert_eq!(res, "recovered");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn test_dry_shared_utils_and_pagination() {
+    assert!(utils::now_unix_secs() > 1_700_000_000);
+    assert_eq!(utils::unix_days_to_ymd(0), (1970, 1, 1));
+    assert_eq!(utils::format_unix_to_rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utils::format_time_mmss(-5.0), "00:00");
+    assert_eq!(utils::format_time_mmss(125.9), "02:05");
+    assert_eq!(utils::format_metric_compact(999), "999");
+    assert_eq!(utils::format_metric_compact(1_500), "1.5K");
+    assert_eq!(utils::format_metric_compact(2_500_000), "2.50M");
+    assert_eq!(utils::format_metric_compact(3_000_000_000), "3.00B");
+    assert_eq!(utils::format_file_size(5 * 1024 * 1024), "5.0 MB");
+    assert_eq!(utils::format_file_size(2 * 1024 * 1024 * 1024), "2.00 GB");
+
+    let primary = Config {
+        client_id: Some("primary_id".into()),
+        ..Default::default()
+    };
+    let fallback = Config {
+        client_id: Some("fallback_id".into()),
+        client_secret: Some("fallback_sec".into()),
+        theme: Some("light".into()),
+        ..Default::default()
+    };
+    let merged = primary.merge_fallback(fallback);
+    assert_eq!(merged.client_id.as_deref(), Some("primary_id"));
+    assert_eq!(merged.client_secret.as_deref(), Some("fallback_sec"));
+    assert_eq!(merged.theme.as_deref(), Some("light"));
+
+    let items = vec![10, 20, 30, 40, 50];
+    let p1 = youtube_client_lib::models::paginate_slice(&items, 2, None);
+    assert_eq!(p1.items, vec![10, 20]);
+    assert_eq!(p1.next_page_token.as_deref(), Some("offset_2"));
+    let p2 = youtube_client_lib::models::paginate_slice(&items, 2, p1.next_page_token.as_deref());
+    assert_eq!(p2.items, vec![30, 40]);
+    assert_eq!(p2.next_page_token.as_deref(), Some("offset_4"));
+    let p3 = youtube_client_lib::models::paginate_slice(&items, 2, p2.next_page_token.as_deref());
+    assert_eq!(p3.items, vec![50]);
+    assert!(p3.next_page_token.is_none());
+    let p_oob = youtube_client_lib::models::paginate_slice(&items, 2, Some("offset_99"));
+    assert!(p_oob.items.is_empty());
+    assert!(p_oob.next_page_token.is_none());
+}

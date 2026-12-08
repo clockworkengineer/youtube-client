@@ -35,7 +35,7 @@ pub fn render_library_view(
         )
     };
     let total_bytes: u64 = all_items.iter().map(|i| i.size_bytes).sum();
-    let total_size_str = format_file_size(total_bytes);
+    let total_size_str = youtube_client_lib::utils::format_file_size(total_bytes);
 
     ui.horizontal(|ui| {
         ui.heading(
@@ -199,20 +199,22 @@ pub fn render_library_view(
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "{kind_badge} • {}",
-                                        format_file_size(item.size_bytes)
+                                        youtube_client_lib::utils::format_file_size(
+                                            item.size_bytes
+                                        )
                                     ))
                                     .color(egui::Color32::LIGHT_BLUE)
                                     .small(),
                                 );
 
                                 if let Some(prog) = progress_info {
-                                    let format_time = |secs: f32| -> String {
-                                        let total = secs.max(0.0) as u32;
-                                        format!("{:02}:{:02}", total / 60, total % 60)
-                                    };
-                                    let pos_str = format_time(prog.position_secs);
+                                    let pos_str = youtube_client_lib::utils::format_time_mmss(
+                                        prog.position_secs,
+                                    );
                                     let dur_str = if prog.duration_secs > 0.0 {
-                                        format_time(prog.duration_secs)
+                                        youtube_client_lib::utils::format_time_mmss(
+                                            prog.duration_secs,
+                                        )
                                     } else {
                                         "--:--".to_string()
                                     };
@@ -310,13 +312,4 @@ pub fn render_library_view(
     });
 
     action
-}
-
-fn format_file_size(bytes: u64) -> String {
-    let mb = (bytes as f64) / 1024.0 / 1024.0;
-    if mb >= 1024.0 {
-        format!("{:.2} GB", mb / 1024.0)
-    } else {
-        format!("{mb:.1} MB")
-    }
 }

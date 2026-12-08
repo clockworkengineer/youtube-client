@@ -40,35 +40,9 @@ impl UploadDateFilter {
             Self::ThisMonth => 30 * 86_400,
             Self::ThisYear => 365 * 86_400,
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let target = now.saturating_sub(secs_ago);
-        Some(format_unix_to_rfc3339(target))
+        let target = youtube_client_lib::utils::now_unix_secs().saturating_sub(secs_ago);
+        Some(youtube_client_lib::utils::format_unix_to_rfc3339(target))
     }
-}
-
-fn format_unix_to_rfc3339(total_secs: u64) -> String {
-    let sec = (total_secs % 60) as u32;
-    let total_mins = total_secs / 60;
-    let min = (total_mins % 60) as u32;
-    let total_hours = total_mins / 60;
-    let hour = (total_hours % 24) as u32;
-    let mut days = (total_hours / 24) as i64;
-
-    days += 719468;
-    let era = if days >= 0 { days } else { days - 146096 } / 146097;
-    let doe = (days - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-
-    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 impl Default for SearchFilterState {

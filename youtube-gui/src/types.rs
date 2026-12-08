@@ -161,6 +161,52 @@ impl AppState {
         });
     }
 
+    pub fn save_cleared_videos(&self) {
+        let path = self.cleared_videos_path.clone();
+        let set_to_save = self.cleared_video_ids.clone();
+        std::thread::spawn(move || {
+            let _ = youtube_client_lib::utils::save_string_set_to_file(&path, &set_to_save);
+        });
+    }
+
+    /// Record or clear playback progress for `video_id`, preserving any existing metadata fields.
+    pub fn record_playback_progress(
+        &mut self,
+        video_id: String,
+        pos: f32,
+        dur: f32,
+        title: Option<String>,
+        channel_title: Option<String>,
+        thumbnail_url: Option<String>,
+    ) {
+        if dur > 0.0 && pos >= dur - 5.0 {
+            self.playback_positions.remove(&video_id);
+        } else if pos > 5.0 {
+            let existing = self.playback_positions.get(&video_id).cloned();
+            let resolved_title = title
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| existing.as_ref().and_then(|e| e.title.clone()));
+            let resolved_channel = channel_title
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| existing.as_ref().and_then(|e| e.channel_title.clone()));
+            let resolved_thumb = thumbnail_url
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| existing.as_ref().and_then(|e| e.thumbnail_url.clone()));
+            self.playback_positions.insert(
+                video_id,
+                youtube_client_lib::utils::PlaybackProgress {
+                    position_secs: pos,
+                    duration_secs: dur,
+                    updated_at: youtube_client_lib::utils::now_unix_secs(),
+                    title: resolved_title,
+                    channel_title: resolved_channel,
+                    channel_id: existing.as_ref().and_then(|e| e.channel_id.clone()),
+                    thumbnail_url: resolved_thumb,
+                },
+            );
+        }
+    }
+
     pub fn set_toast(&mut self, message: impl Into<String>, is_error: bool) {
         self.toast = Some((message.into(), std::time::Instant::now(), is_error));
     }
@@ -206,6 +252,59 @@ impl AppState {
         } else {
             self.current_view = View::Subscriptions;
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsUpdate {
+    pub player_path: Option<String>,
+    pub downloads_dir: Option<String>,
+    pub cookies_from_browser: Option<String>,
+    pub preferred_resolution: Option<String>,
+    pub preferred_audio_bitrate: Option<String>,
+    pub sponsorblock_enabled: bool,
+    pub sponsorblock_categories: Vec<String>,
+    pub local_mode: bool,
+    pub invidious_instance: Option<String>,
+    pub hide_shorts: bool,
+    pub dearrow_enabled: bool,
+    pub distraction_free_mode: bool,
+    pub blocked_keywords: Vec<String>,
+    pub embed_subtitles: bool,
+    pub embed_metadata: bool,
+    pub sponsorblock_remove_downloads: bool,
+    pub proxy_url: Option<String>,
+    pub theme: String,
+}
+
+impl SettingsUpdate {
+    /// Apply all updated fields onto `config`, returning `true` if backend mode or Invidious URL changed.
+    pub fn apply_to_config(&self, config: &mut youtube_client_lib::Config) -> bool {
+        let mode_changed = config.local_mode.unwrap_or(false) != self.local_mode
+            || config.invidious_instance != self.invidious_instance;
+        config.player_path = self.player_path.clone();
+        config.downloads_dir = self.downloads_dir.clone();
+        config.cookies_from_browser = self.cookies_from_browser.clone();
+        config.preferred_resolution = self.preferred_resolution.clone();
+        config.preferred_audio_bitrate = self.preferred_audio_bitrate.clone();
+        config.sponsorblock_enabled = Some(self.sponsorblock_enabled);
+        config.sponsorblock_categories = Some(self.sponsorblock_categories.clone());
+        config.local_mode = Some(self.local_mode);
+        config.invidious_instance = self.invidious_instance.clone();
+        config.hide_shorts = Some(self.hide_shorts);
+        config.dearrow_enabled = Some(self.dearrow_enabled);
+        config.distraction_free_mode = Some(self.distraction_free_mode);
+        config.blocked_keywords = if self.blocked_keywords.is_empty() {
+            None
+        } else {
+            Some(self.blocked_keywords.clone())
+        };
+        config.embed_subtitles = Some(self.embed_subtitles);
+        config.embed_metadata = Some(self.embed_metadata);
+        config.sponsorblock_remove_downloads = Some(self.sponsorblock_remove_downloads);
+        config.proxy_url = self.proxy_url.clone();
+        config.theme = Some(self.theme.clone());
+        mode_changed
     }
 }
 
@@ -349,26 +448,7 @@ pub enum PendingAction {
     OpenFolder {
         path: PathBuf,
     },
-    SaveSettings {
-        player_path: Option<String>,
-        downloads_dir: Option<String>,
-        cookies_from_browser: Option<String>,
-        preferred_resolution: Option<String>,
-        preferred_audio_bitrate: Option<String>,
-        sponsorblock_enabled: bool,
-        sponsorblock_categories: Vec<String>,
-        local_mode: bool,
-        invidious_instance: Option<String>,
-        hide_shorts: bool,
-        dearrow_enabled: bool,
-        distraction_free_mode: bool,
-        blocked_keywords: Vec<String>,
-        embed_subtitles: bool,
-        embed_metadata: bool,
-        sponsorblock_remove_downloads: bool,
-        proxy_url: Option<String>,
-        theme: String,
-    },
+    SaveSettings(Box<SettingsUpdate>),
     SignOut,
     ExportSubscriptionsOpml,
     ImportSubscriptionsFile {

@@ -48,6 +48,23 @@ fn extract_thumbnail_url(thumbnails: Option<google_youtube3::api::ThumbnailDetai
     String::new()
 }
 
+fn build_https_client() -> Result<
+    hyper_util::client::legacy::Client<
+        hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+        google_youtube3::common::Body,
+    >,
+> {
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_native_roots()?
+        .https_only()
+        .enable_http2()
+        .build();
+    Ok(
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build(connector),
+    )
+}
+
 /// The primary client for interacting with the YouTube API v3.
 pub struct YoutubeClient {
     hub: YouTube<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>>,
@@ -105,16 +122,7 @@ impl YoutubeClient {
     /// This mode requires zero OAuth configuration, zero user interaction, and zero tokens.
     /// It can execute search queries, fetch video/channel details, and browse public playlists.
     pub async fn new_api_key(api_key: &str) -> Result<Self> {
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()?
-            .https_only()
-            .enable_http2()
-            .build();
-
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build(connector);
-
+        let client = build_https_client()?;
         let hub = YouTube::new(client, crate::auth::NoAuth);
 
         Ok(Self {
@@ -201,16 +209,7 @@ impl YoutubeClient {
             auth.token(scopes).await?;
         }
 
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()?
-            .https_only()
-            .enable_http2()
-            .build();
-
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build(connector);
-
+        let client = build_https_client()?;
         let hub = YouTube::new(client, auth);
 
         Ok(Self {
@@ -248,16 +247,7 @@ impl YoutubeClient {
             auth.token(scopes).await?;
         }
 
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()?
-            .https_only()
-            .enable_http2()
-            .build();
-
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .build(connector);
-
+        let client = build_https_client()?;
         let hub = YouTube::new(client, auth);
 
         Ok(Self {
@@ -1316,18 +1306,9 @@ impl YoutubeClient {
 
     /// Stream the authenticated user's subscriptions as an asynchronous pinned [`BoxStream`].
     pub fn stream_subscriptions(&self, page_size: u32) -> BoxStream<'_, Result<Subscription>> {
-        Box::pin(async_stream::try_stream! {
-            let mut page_token = None;
-            loop {
-                let page = self.list_subscriptions_page(page_size, page_token.as_deref()).await?;
-                for item in page.items {
-                    yield item;
-                }
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => break,
-                }
-            }
+        crate::models::paginate_stream(move |token| async move {
+            self.list_subscriptions_page(page_size, token.as_deref())
+                .await
         })
     }
 
@@ -1337,18 +1318,9 @@ impl YoutubeClient {
         channel_id: &'a str,
         page_size: u32,
     ) -> BoxStream<'a, Result<Video>> {
-        Box::pin(async_stream::try_stream! {
-            let mut page_token = None;
-            loop {
-                let page = self.list_videos_page(channel_id, page_size, page_token.as_deref()).await?;
-                for item in page.items {
-                    yield item;
-                }
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => break,
-                }
-            }
+        crate::models::paginate_stream(move |token| async move {
+            self.list_videos_page(channel_id, page_size, token.as_deref())
+                .await
         })
     }
 
@@ -1358,35 +1330,16 @@ impl YoutubeClient {
         query: &'a str,
         page_size: u32,
     ) -> BoxStream<'a, Result<Video>> {
-        Box::pin(async_stream::try_stream! {
-            let mut page_token = None;
-            loop {
-                let page = self.search_videos_page(query, page_size, page_token.as_deref()).await?;
-                for item in page.items {
-                    yield item;
-                }
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => break,
-                }
-            }
+        crate::models::paginate_stream(move |token| async move {
+            self.search_videos_page(query, page_size, token.as_deref())
+                .await
         })
     }
 
     /// Stream the authenticated user's playlists as an asynchronous pinned [`BoxStream`].
     pub fn stream_playlists(&self, page_size: u32) -> BoxStream<'_, Result<Playlist>> {
-        Box::pin(async_stream::try_stream! {
-            let mut page_token = None;
-            loop {
-                let page = self.list_playlists_page(page_size, page_token.as_deref()).await?;
-                for item in page.items {
-                    yield item;
-                }
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => break,
-                }
-            }
+        crate::models::paginate_stream(move |token| async move {
+            self.list_playlists_page(page_size, token.as_deref()).await
         })
     }
 
@@ -1396,18 +1349,9 @@ impl YoutubeClient {
         playlist_id: &'a str,
         page_size: u32,
     ) -> BoxStream<'a, Result<Video>> {
-        Box::pin(async_stream::try_stream! {
-            let mut page_token = None;
-            loop {
-                let page = self.list_playlist_videos_page(playlist_id, page_size, page_token.as_deref()).await?;
-                for item in page.items {
-                    yield item;
-                }
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => break,
-                }
-            }
+        crate::models::paginate_stream(move |token| async move {
+            self.list_playlist_videos_page(playlist_id, page_size, token.as_deref())
+                .await
         })
     }
 }

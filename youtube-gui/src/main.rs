@@ -405,75 +405,7 @@ impl eframe::App for YoutubeGuiApp {
                     && i.modifiers.command
                     && i.key_pressed(egui::Key::S)
                 {
-                    let player = if self.settings_form.player_path.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.player_path.trim().to_string())
-                    };
-                    let dir = if self.settings_form.downloads_dir.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.downloads_dir.trim().to_string())
-                    };
-                    let cookies = if self.settings_form.cookies_from_browser.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.cookies_from_browser.trim().to_string())
-                    };
-                    let res = if self.settings_form.preferred_resolution.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.preferred_resolution.trim().to_string())
-                    };
-                    let bitrate = if self.settings_form.preferred_audio_bitrate.trim().is_empty() {
-                        None
-                    } else {
-                        Some(
-                            self.settings_form
-                                .preferred_audio_bitrate
-                                .trim()
-                                .to_string(),
-                        )
-                    };
-                    let invidious = if self.settings_form.invidious_instance.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.invidious_instance.trim().to_string())
-                    };
-                    let blocked_keywords: Vec<String> = self
-                        .settings_form
-                        .blocked_keywords_input
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    let proxy_url = if self.settings_form.proxy_url.trim().is_empty() {
-                        None
-                    } else {
-                        Some(self.settings_form.proxy_url.trim().to_string())
-                    };
-                    action = PendingAction::SaveSettings {
-                        player_path: player,
-                        downloads_dir: dir,
-                        cookies_from_browser: cookies,
-                        preferred_resolution: res,
-                        preferred_audio_bitrate: bitrate,
-                        sponsorblock_enabled: self.settings_form.sponsorblock_enabled,
-                        sponsorblock_categories: self.settings_form.sponsorblock_categories.clone(),
-                        local_mode: self.settings_form.local_mode,
-                        invidious_instance: invidious,
-                        hide_shorts: self.settings_form.hide_shorts,
-                        dearrow_enabled: self.settings_form.dearrow_enabled,
-                        distraction_free_mode: self.settings_form.distraction_free_mode,
-                        blocked_keywords,
-                        embed_subtitles: self.settings_form.embed_subtitles,
-                        embed_metadata: self.settings_form.embed_metadata,
-                        sponsorblock_remove_downloads: self
-                            .settings_form
-                            .sponsorblock_remove_downloads,
-                        proxy_url,
-                        theme: self.settings_form.theme.clone(),
-                    };
+                    action = self.settings_form.to_save_action();
                 }
 
                 // Ctrl+K toggles the quick Command Palette
@@ -814,17 +746,14 @@ impl eframe::App for YoutubeGuiApp {
                         ui.add_space(10.0);
 
                         // Scrubber and time
-                        let format_time = |secs: f32| -> String {
-                            let total = secs.max(0.0) as u32;
-                            let m = total / 60;
-                            let s = total % 60;
-                            format!("{m:02}:{s:02}")
-                        };
-
                         let time_label = if player_dur > 0.0 {
-                            format!("{} / {}", format_time(player_pos), format_time(player_dur))
+                            format!(
+                                "{} / {}",
+                                youtube_client_lib::utils::format_time_mmss(player_pos),
+                                youtube_client_lib::utils::format_time_mmss(player_dur)
+                            )
                         } else {
-                            format_time(player_pos)
+                            youtube_client_lib::utils::format_time_mmss(player_pos)
                         };
                         ui.label(egui::RichText::new(time_label).monospace());
 

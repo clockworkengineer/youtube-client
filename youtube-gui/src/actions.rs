@@ -139,20 +139,10 @@ pub fn spawn_fetch_subscriptions(state: Arc<Mutex<AppState>>, ctx: egui::Context
         ctx,
         "fetch_subscriptions",
         |client| async move {
-            let mut all_subs = Vec::new();
-            let mut page_token: Option<String> = None;
-            for _ in 0..20 {
-                let page = client
-                    .list_subscriptions_page(50, page_token.as_deref())
-                    .await
-                    .map_err(|e| format!("Failed to fetch subscriptions: {e}"))?;
-                all_subs.extend(page.items);
-                match page.next_page_token {
-                    Some(tok) if !tok.is_empty() => page_token = Some(tok),
-                    _ => break,
-                }
-            }
-            Ok(all_subs)
+            client
+                .list_all_subscriptions(20)
+                .await
+                .map_err(|e| format!("Failed to fetch subscriptions: {e}"))
         },
         |res, s, ctx| {
             match res {
@@ -175,22 +165,10 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
         ctx,
         "fetch_new_videos",
         |client| async move {
-            // Fetch all subscribed channels (paginated)
-            let mut subs = Vec::new();
-            let mut page_token: Option<String> = None;
-            for _ in 0..20 {
-                let page = client
-                    .list_subscriptions_page(50, page_token.as_deref())
-                    .await
-                    .map_err(|e| {
-                        format!("Failed to fetch subscriptions for new videos feed: {e}")
-                    })?;
-                subs.extend(page.items);
-                match page.next_page_token {
-                    Some(tok) if !tok.is_empty() => page_token = Some(tok),
-                    _ => break,
-                }
-            }
+            let subs = client
+                .list_all_subscriptions(20)
+                .await
+                .map_err(|e| format!("Failed to fetch subscriptions for new videos feed: {e}"))?;
 
             if subs.is_empty() {
                 return Ok(Vec::new());

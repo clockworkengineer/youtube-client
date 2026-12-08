@@ -1,6 +1,5 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-use youtube_client_lib::utils::save_string_set_to_file;
 
 use crate::actions::{
     fetch_playlist_videos, fetch_search_results, fetch_videos, spawn_add_to_playlist,
@@ -44,11 +43,7 @@ pub fn handle_library_action(
             for id in ids_to_clear {
                 s_lock.cleared_video_ids.insert(id);
             }
-            let cleared_path = s_lock.cleared_videos_path.clone();
-            let set_to_save = s_lock.cleared_video_ids.clone();
-            std::thread::spawn(move || {
-                let _ = save_string_set_to_file(&cleared_path, &set_to_save);
-            });
+            s_lock.save_cleared_videos();
             s_lock.new_videos = Some(Ok(Arc::new(Vec::new())));
             s_lock.last_dismissed_video = None;
             s_lock.set_toast(
@@ -61,11 +56,7 @@ pub fn handle_library_action(
             let mut s_lock = lock_state(state);
             s_lock.cleared_video_ids.insert(video_id.clone());
             s_lock.last_dismissed_video = Some(video_id.clone());
-            let cleared_path = s_lock.cleared_videos_path.clone();
-            let set_to_save = s_lock.cleared_video_ids.clone();
-            std::thread::spawn(move || {
-                let _ = save_string_set_to_file(&cleared_path, &set_to_save);
-            });
+            s_lock.save_cleared_videos();
             if let Some(Ok(ref mut vids)) = s_lock.new_videos {
                 Arc::make_mut(vids).retain(|v| v.id != *video_id);
             }
@@ -77,11 +68,7 @@ pub fn handle_library_action(
                 let mut s_lock = lock_state(state);
                 if let Some(vid_id) = s_lock.last_dismissed_video.take() {
                     s_lock.cleared_video_ids.remove(&vid_id);
-                    let cleared_path = s_lock.cleared_videos_path.clone();
-                    let set_to_save = s_lock.cleared_video_ids.clone();
-                    std::thread::spawn(move || {
-                        let _ = save_string_set_to_file(&cleared_path, &set_to_save);
-                    });
+                    s_lock.save_cleared_videos();
                     s_lock.new_videos = None;
                     s_lock.set_toast("Restored dismissed video.", false);
                     true
@@ -99,11 +86,7 @@ pub fn handle_library_action(
                 let mut s_lock = lock_state(state);
                 s_lock.cleared_video_ids.clear();
                 s_lock.last_dismissed_video = None;
-                let cleared_path = s_lock.cleared_videos_path.clone();
-                let set_to_save = s_lock.cleared_video_ids.clone();
-                std::thread::spawn(move || {
-                    let _ = save_string_set_to_file(&cleared_path, &set_to_save);
-                });
+                s_lock.save_cleared_videos();
                 s_lock.new_videos = None;
                 s_lock.set_toast("Restored all previously dismissed videos.", false);
             }

@@ -1,6 +1,6 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex, mpsc::Sender};
-use youtube_client_lib::utils::DownloadStatus;
+use youtube_client_lib::utils::{DownloadStatus, format_metric_compact as format_metric};
 use youtube_client_lib::{Comment, Playlist, Video, VideoDetails};
 
 use crate::types::{AppState, PendingAction, PlayerCommand, PlayerState, lock_state};
@@ -832,23 +832,10 @@ pub fn render_details_view(
                         .on_hover_text(format!("Jump to {} ({})", ch.title, ch.timestamp_label))
                         .clicked()
                     {
-                        if player_state.is_external_mpv
-                            && player_state.current_video_id.as_deref() == Some(&video.id)
+                        if let Some(a) =
+                            jump_to_timestamp(&video.id, ch.start_secs, player_state, audio_tx)
                         {
-                            action = Some(PendingAction::MpvSeekAbsolute {
-                                secs: ch.start_secs,
-                            });
-                        } else if player_state.current_video_id.as_deref() == Some(&video.id)
-                            && player_state.playing
-                        {
-                            let _ = audio_tx.send(PlayerCommand::Seek(
-                                std::time::Duration::from_secs_f64(ch.start_secs),
-                            ));
-                        } else {
-                            action = Some(PendingAction::StreamVideo {
-                                video_id: video.id.clone(),
-                                start_secs: Some(ch.start_secs as f32),
-                            });
+                            action = Some(a);
                         }
                     }
                 }
@@ -1015,25 +1002,13 @@ pub fn render_details_view(
                                                         ))
                                                         .clicked()
                                                     {
-                                                        if player_state.is_external_mpv
-                                                            && player_state
-                                                                .current_video_id
-                                                                .as_deref()
-                                                                == Some(&video.id)
-                                                        {
-                                                            action = Some(
-                                                                PendingAction::MpvSeekAbsolute {
-                                                                    secs: *ts_secs,
-                                                                },
-                                                            );
-                                                        } else {
-                                                            action =
-                                                                Some(PendingAction::StreamVideo {
-                                                                    video_id: video.id.clone(),
-                                                                    start_secs: Some(
-                                                                        *ts_secs as f32,
-                                                                    ),
-                                                                });
+                                                        if let Some(a) = jump_to_timestamp(
+                                                            &video.id,
+                                                            *ts_secs,
+                                                            player_state,
+                                                            audio_tx,
+                                                        ) {
+                                                            action = Some(a);
                                                         }
                                                     }
                                                 }
@@ -1068,14 +1043,23 @@ pub fn render_details_view(
     action
 }
 
-fn format_metric(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.2}B", n as f64 / 1_000_000_000.0)
-    } else if n >= 1_000_000 {
-        format!("{:.2}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}K", n as f64 / 1_000.0)
+fn jump_to_timestamp(
+    video_id: &str,
+    secs: f64,
+    player_state: &PlayerState,
+    audio_tx: &Sender<PlayerCommand>,
+) -> Option<PendingAction> {
+    if player_state.is_external_mpv && player_state.current_video_id.as_deref() == Some(video_id) {
+        Some(PendingAction::MpvSeekAbsolute { secs })
+    } else if player_state.current_video_id.as_deref() == Some(video_id) && player_state.playing {
+        let _ = audio_tx.send(PlayerCommand::Seek(std::time::Duration::from_secs_f64(
+            secs,
+        )));
+        None
     } else {
-        n.to_string()
+        Some(PendingAction::StreamVideo {
+            video_id: video_id.to_string(),
+            start_secs: Some(secs as f32),
+        })
     }
 }

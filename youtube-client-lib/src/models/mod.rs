@@ -10,7 +10,7 @@ pub mod video_details;
 
 pub use channel_details::ChannelDetails;
 pub use comment::Comment;
-pub use page::Page;
+pub use page::{Page, paginate_slice, paginate_stream};
 pub use playlist::Playlist;
 pub use rating::Rating;
 pub use search_filter::{DurationFilter, SearchFilter, SearchOrder, SearchType};

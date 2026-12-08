@@ -399,10 +399,7 @@ impl SubscriptionService for LocalPrivacyBackend {
             .map(|d| d.thumbnail_url.clone())
             .unwrap_or_default();
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = crate::utils::now_unix_secs();
 
         self.store.subscribe(LocalSubscription {
             channel_id: channel_id.to_string(),

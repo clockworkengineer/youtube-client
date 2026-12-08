@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YoutubeError};
 use crate::models::{Playlist, Subscription, Video};
-use crate::utils::write_atomic;
+use crate::utils::{now_unix_secs, write_json_atomic};
 
 /// Default local playlist ID for Watch Later.
 pub const WATCH_LATER_PLAYLIST_ID: &str = "local_watch_later";
@@ -161,13 +161,6 @@ impl Default for LocalProfileData {
     }
 }
 
-fn now_unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// Thread-safe, disk-backed store for local subscriptions, groups, playlists, and filter rules.
 #[derive(Clone)]
 pub struct LocalProfileStore {
@@ -215,9 +208,7 @@ impl LocalProfileStore {
     /// Persist the current profile state atomically to disk.
     pub fn save(&self) -> Result<()> {
         let snapshot = self.read_data().clone();
-        let json = serde_json::to_string_pretty(&snapshot)
-            .map_err(|e| YoutubeError::Other(format!("Failed to serialize local profile: {e}")))?;
-        write_atomic(&self.path, &json).map_err(YoutubeError::Other)
+        write_json_atomic(&self.path, &snapshot).map_err(YoutubeError::Other)
     }
 
     // --- Subscriptions ---

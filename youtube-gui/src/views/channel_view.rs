@@ -84,7 +84,9 @@ pub fn render_channel_view(
                         ui.label(
                             egui::RichText::new(format!(
                                 "👥 {} subscribers",
-                                format_count(details.subscriber_count)
+                                youtube_client_lib::utils::format_metric_compact(
+                                    details.subscriber_count
+                                )
                             ))
                             .size(12.0)
                             .strong()
@@ -94,7 +96,9 @@ pub fn render_channel_view(
                         ui.label(
                             egui::RichText::new(format!(
                                 "🎬 {} videos",
-                                format_count(details.video_count)
+                                youtube_client_lib::utils::format_metric_compact(
+                                    details.video_count
+                                )
                             ))
                             .size(12.0)
                             .color(egui::Color32::from_rgb(190, 195, 210)),
@@ -103,7 +107,9 @@ pub fn render_channel_view(
                         ui.label(
                             egui::RichText::new(format!(
                                 "👁 {} total views",
-                                format_count(details.view_count)
+                                youtube_client_lib::utils::format_metric_compact(
+                                    details.view_count
+                                )
                             ))
                             .size(12.0)
                             .color(egui::Color32::from_rgb(190, 195, 210)),
@@ -253,16 +259,4 @@ pub fn render_channel_view(
     }
 
     action
-}
-
-fn format_count(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.2}B", n as f64 / 1_000_000_000.0)
-    } else if n >= 1_000_000 {
-        format!("{:.2}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}K", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
 }

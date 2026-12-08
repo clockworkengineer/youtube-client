@@ -150,6 +150,59 @@ pub trait MediaPlayer: Send + Sync {
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String>;
 }
 
+/// Apply standard MPV streaming, resume, title, IPC, and cookie flags to `cmd`.
+fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
+    cmd.arg("--no-terminal");
+    cmd.arg("--force-window=immediate");
+    cmd.arg("--save-position-on-quit");
+
+    if let Some(start) = opts.start_secs {
+        if start > 1.0 {
+            cmd.arg(format!("--start={start:.1}"));
+        }
+    }
+
+    if let Some(ref title) = opts.title {
+        cmd.arg(format!("--force-media-title={title}"));
+    }
+
+    if let Some(ref pipe) = opts.ipc_pipe {
+        cmd.arg(format!("--input-ipc-server={pipe}"));
+    }
+
+    let target_str = target.to_string_lossy();
+    let is_url = target_str.starts_with("http://")
+        || target_str.starts_with("https://")
+        || target_str.starts_with("edl://");
+
+    if is_url {
+        if let Some(ref cf) = opts.cookies_file {
+            cmd.arg(format!(
+                "--ytdl-raw-options-append=cookies={}",
+                cf.display()
+            ));
+        }
+        if let Some(ref cb) = opts.cookies_from_browser {
+            cmd.arg(format!(
+                "--ytdl-raw-options-append=cookies-from-browser={cb}"
+            ));
+        }
+    }
+}
+
+/// Apply standard VLC start-offset and media-title flags to `cmd`.
+fn apply_vlc_args(cmd: &mut Command, opts: &PlayOptions) {
+    if let Some(start) = opts.start_secs {
+        if start > 1.0 {
+            cmd.arg(format!("--start-time={start:.0}"));
+        }
+    }
+
+    if let Some(ref title) = opts.title {
+        cmd.arg(format!("--meta-title={title}"));
+    }
+}
+
 /// MPV media player implementation.
 #[derive(Clone, Debug, Default)]
 pub struct MpvPlayer {
@@ -184,42 +237,7 @@ impl MediaPlayer for MpvPlayer {
             .unwrap_or_else(|| "mpv".to_string());
 
         let mut cmd = Command::new(&exe);
-        cmd.arg("--no-terminal");
-        cmd.arg("--force-window=immediate");
-        cmd.arg("--save-position-on-quit");
-
-        if let Some(start) = opts.start_secs {
-            if start > 1.0 {
-                cmd.arg(format!("--start={start:.1}"));
-            }
-        }
-
-        if let Some(ref title) = opts.title {
-            cmd.arg(format!("--force-media-title={title}"));
-        }
-
-        if let Some(ref pipe) = opts.ipc_pipe {
-            cmd.arg(format!("--input-ipc-server={pipe}"));
-        }
-
-        let target_str = target.to_string_lossy();
-        let is_url = target_str.starts_with("http://")
-            || target_str.starts_with("https://")
-            || target_str.starts_with("edl://");
-
-        if is_url {
-            if let Some(ref cf) = opts.cookies_file {
-                cmd.arg(format!(
-                    "--ytdl-raw-options-append=cookies={}",
-                    cf.display()
-                ));
-            }
-            if let Some(ref cb) = opts.cookies_from_browser {
-                cmd.arg(format!(
-                    "--ytdl-raw-options-append=cookies-from-browser={cb}"
-                ));
-            }
-        }
+        apply_mpv_args(&mut cmd, target, opts);
 
         configure_process_logging(&mut cmd, opts.log_file.as_deref());
         cmd.arg("--").arg(target);
@@ -286,16 +304,7 @@ impl MediaPlayer for VlcPlayer {
             .unwrap_or_else(|| "vlc".to_string());
 
         let mut cmd = Command::new(&exe);
-
-        if let Some(start) = opts.start_secs {
-            if start > 1.0 {
-                cmd.arg(format!("--start-time={start:.0}"));
-            }
-        }
-
-        if let Some(ref title) = opts.title {
-            cmd.arg(format!("--meta-title={title}"));
-        }
+        apply_vlc_args(&mut cmd, opts);
 
         configure_process_logging(&mut cmd, opts.log_file.as_deref());
         cmd.arg("--").arg(target);
@@ -396,26 +405,9 @@ impl MediaPlayer for CustomExecutablePlayer {
 
         let lower = self.executable.to_lowercase();
         if lower.contains("mpv") {
-            cmd.arg("--no-terminal");
-            cmd.arg("--force-window=immediate");
-            cmd.arg("--save-position-on-quit");
-            if let Some(start) = opts.start_secs {
-                if start > 1.0 {
-                    cmd.arg(format!("--start={start:.1}"));
-                }
-            }
-            if let Some(ref title) = opts.title {
-                cmd.arg(format!("--force-media-title={title}"));
-            }
+            apply_mpv_args(&mut cmd, target, opts);
         } else if lower.contains("vlc") {
-            if let Some(start) = opts.start_secs {
-                if start > 1.0 {
-                    cmd.arg(format!("--start-time={start:.0}"));
-                }
-            }
-            if let Some(ref title) = opts.title {
-                cmd.arg(format!("--meta-title={title}"));
-            }
+            apply_vlc_args(&mut cmd, opts);
         }
 
         configure_process_logging(&mut cmd, opts.log_file.as_deref());

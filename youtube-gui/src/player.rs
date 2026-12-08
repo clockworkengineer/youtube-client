@@ -1,12 +1,98 @@
 //! # Background Audio Playback Worker
 //!
 //! Manages the Rodio audio mixer thread loop, device output initialization,
-//! playback control commands, and UI repaint triggers upon track completion.
+//! playback control commands, SponsorBlock auto-skip, and UI repaint triggers upon track completion.
 
 use crate::types::{AppState, PlayerCommand, lock_state};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use youtube_client_lib::utils::append_to_log;
+
+fn ensure_audio_sink(
+    stream_opt: &mut Option<rodio::MixerDeviceSink>,
+    sink_opt: &mut Option<rodio::Player>,
+    state: &Arc<Mutex<AppState>>,
+) {
+    if stream_opt.is_some() {
+        return;
+    }
+    match rodio::DeviceSinkBuilder::open_default_sink() {
+        Ok(stream) => {
+            let sink = rodio::Player::connect_new(stream.mixer());
+            *stream_opt = Some(stream);
+            *sink_opt = Some(sink);
+        }
+        Err(e) => {
+            let mut s = lock_state(state);
+            append_to_log(
+                &s.log_file,
+                "ERROR",
+                &format!("Failed to open default audio device: {e}"),
+            );
+            s.set_toast(format!("Could not open audio output device: {e}"), true);
+            s.player_state.playing = false;
+            s.player_state.buffering = false;
+            s.player_state.current_title.clear();
+        }
+    }
+}
+
+fn start_decoded_source<R>(
+    sink: &rodio::Player,
+    reader: R,
+    source_desc: &str,
+    title: String,
+    video_id: Option<String>,
+    start_secs: Option<f32>,
+    state: &Arc<Mutex<AppState>>,
+    has_active_track: &mut bool,
+) where
+    R: std::io::Read + std::io::Seek + Send + Sync + 'static,
+{
+    match rodio::Decoder::new(reader) {
+        Ok(source) => {
+            use rodio::Source;
+            let duration_secs = source
+                .total_duration()
+                .map(|d| d.as_secs_f32())
+                .unwrap_or(0.0);
+            let mut s = lock_state(state);
+            sink.set_volume(s.player_state.volume);
+            sink.set_speed(s.player_state.playback_speed.clamp(0.25, 3.0));
+            sink.append(source);
+            sink.play();
+            *has_active_track = true;
+            s.player_state.is_external_mpv = false;
+            s.player_state.mpv_pipe_path = None;
+            s.player_state.current_title = title.clone();
+            s.player_state.current_video_id = video_id;
+            s.player_state.playing = true;
+            s.player_state.buffering = false;
+            s.player_state.duration_secs = duration_secs;
+            s.player_state.position_secs = 0.0;
+            s.set_toast(format!("Playing: {title}"), false);
+
+            if let Some(start) = start_secs {
+                if start > 1.0 && (duration_secs == 0.0 || start < duration_secs - 3.0) {
+                    let _ = sink.try_seek(std::time::Duration::from_secs_f32(start));
+                    s.player_state.position_secs = start;
+                }
+            }
+        }
+        Err(e) => {
+            let mut s = lock_state(state);
+            append_to_log(
+                &s.log_file,
+                "ERROR",
+                &format!("Failed to decode {source_desc}: {e}"),
+            );
+            s.set_toast(format!("Failed to decode audio stream: {e}"), true);
+            s.player_state.playing = false;
+            s.player_state.buffering = false;
+            s.player_state.current_title.clear();
+        }
+    }
+}
 
 /// Spawn the background Rodio audio thread for local audio decoding and playback.
 pub fn spawn_audio_worker(
@@ -21,8 +107,7 @@ pub fn spawn_audio_worker(
         let mut last_save = std::time::Instant::now();
 
         loop {
-            let cmd_opt = audio_rx.recv_timeout(std::time::Duration::from_millis(200));
-            match cmd_opt {
+            match audio_rx.recv_timeout(std::time::Duration::from_millis(200)) {
                 Ok(cmd) => {
                     match cmd {
                         PlayerCommand::Play {
@@ -35,93 +120,19 @@ pub fn spawn_audio_worker(
                                 sink.stop();
                             }
                             has_active_track = false;
-
-                            if stream_opt.is_none() {
-                                match rodio::DeviceSinkBuilder::open_default_sink() {
-                                    Ok(stream) => {
-                                        let sink = rodio::Player::connect_new(stream.mixer());
-                                        stream_opt = Some(stream);
-                                        sink_opt = Some(sink);
-                                    }
-                                    Err(e) => {
-                                        let mut s = lock_state(&state);
-                                        append_to_log(
-                                            &s.log_file,
-                                            "ERROR",
-                                            &format!("Failed to open default audio device: {e}"),
-                                        );
-                                        s.set_toast(
-                                            format!("Could not open audio output device: {e}"),
-                                            true,
-                                        );
-                                        s.player_state.playing = false;
-                                        s.player_state.buffering = false;
-                                        s.player_state.current_title.clear();
-                                    }
-                                }
-                            }
-
+                            ensure_audio_sink(&mut stream_opt, &mut sink_opt, &state);
                             if let Some(sink) = &sink_opt {
                                 match std::fs::File::open(&path) {
-                                    Ok(file) => {
-                                        match rodio::Decoder::new(std::io::BufReader::new(file)) {
-                                            Ok(source) => {
-                                                use rodio::Source;
-                                                let duration_secs = source
-                                                    .total_duration()
-                                                    .map(|d| d.as_secs_f32())
-                                                    .unwrap_or(0.0);
-                                                let mut s = lock_state(&state);
-                                                sink.set_volume(s.player_state.volume);
-                                                sink.set_speed(
-                                                    s.player_state.playback_speed.clamp(0.25, 3.0),
-                                                );
-                                                sink.append(source);
-                                                sink.play();
-                                                has_active_track = true;
-                                                s.player_state.is_external_mpv = false;
-                                                s.player_state.mpv_pipe_path = None;
-                                                s.player_state.current_title = title.clone();
-                                                s.player_state.current_video_id = video_id;
-                                                s.player_state.playing = true;
-                                                s.player_state.buffering = false;
-                                                s.player_state.duration_secs = duration_secs;
-                                                s.player_state.position_secs = 0.0;
-                                                s.set_toast(format!("Playing: {title}"), false);
-
-                                                if let Some(start) = start_secs {
-                                                    if start > 1.0
-                                                        && (duration_secs == 0.0
-                                                            || start < duration_secs - 3.0)
-                                                    {
-                                                        let _ = sink.try_seek(
-                                                            std::time::Duration::from_secs_f32(
-                                                                start,
-                                                            ),
-                                                        );
-                                                        s.player_state.position_secs = start;
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                let mut s = lock_state(&state);
-                                                append_to_log(
-                                                    &s.log_file,
-                                                    "ERROR",
-                                                    &format!(
-                                                        "Failed to decode audio file {path:?}: {e}"
-                                                    ),
-                                                );
-                                                s.set_toast(
-                                                    format!("Failed to decode audio stream: {e}"),
-                                                    true,
-                                                );
-                                                s.player_state.playing = false;
-                                                s.player_state.buffering = false;
-                                                s.player_state.current_title.clear();
-                                            }
-                                        }
-                                    }
+                                    Ok(file) => start_decoded_source(
+                                        sink,
+                                        std::io::BufReader::new(file),
+                                        &format!("audio file {path:?}"),
+                                        title,
+                                        video_id,
+                                        start_secs,
+                                        &state,
+                                        &mut has_active_track,
+                                    ),
                                     Err(e) => {
                                         let mut s = lock_state(&state);
                                         append_to_log(
@@ -150,86 +161,18 @@ pub fn spawn_audio_worker(
                                 sink.stop();
                             }
                             has_active_track = false;
-
-                            if stream_opt.is_none() {
-                                match rodio::DeviceSinkBuilder::open_default_sink() {
-                                    Ok(stream) => {
-                                        let sink = rodio::Player::connect_new(stream.mixer());
-                                        stream_opt = Some(stream);
-                                        sink_opt = Some(sink);
-                                    }
-                                    Err(e) => {
-                                        let mut s = lock_state(&state);
-                                        append_to_log(
-                                            &s.log_file,
-                                            "ERROR",
-                                            &format!("Failed to open default audio device: {e}"),
-                                        );
-                                        s.set_toast(
-                                            format!("Could not open audio output device: {e}"),
-                                            true,
-                                        );
-                                        s.player_state.playing = false;
-                                        s.player_state.buffering = false;
-                                        s.player_state.current_title.clear();
-                                    }
-                                }
-                            }
-
+                            ensure_audio_sink(&mut stream_opt, &mut sink_opt, &state);
                             if let Some(sink) = &sink_opt {
-                                match rodio::Decoder::new(std::io::Cursor::new(data)) {
-                                    Ok(source) => {
-                                        use rodio::Source;
-                                        let duration_secs = source
-                                            .total_duration()
-                                            .map(|d| d.as_secs_f32())
-                                            .unwrap_or(0.0);
-                                        let mut s = lock_state(&state);
-                                        sink.set_volume(s.player_state.volume);
-                                        sink.set_speed(
-                                            s.player_state.playback_speed.clamp(0.25, 3.0),
-                                        );
-                                        sink.append(source);
-                                        sink.play();
-                                        has_active_track = true;
-                                        s.player_state.is_external_mpv = false;
-                                        s.player_state.mpv_pipe_path = None;
-                                        s.player_state.current_title = title.clone();
-                                        s.player_state.current_video_id = video_id;
-                                        s.player_state.playing = true;
-                                        s.player_state.buffering = false;
-                                        s.player_state.duration_secs = duration_secs;
-                                        s.player_state.position_secs = 0.0;
-                                        s.set_toast(format!("Playing: {title}"), false);
-
-                                        if let Some(start) = start_secs {
-                                            if start > 1.0
-                                                && (duration_secs == 0.0
-                                                    || start < duration_secs - 3.0)
-                                            {
-                                                let _ = sink.try_seek(
-                                                    std::time::Duration::from_secs_f32(start),
-                                                );
-                                                s.player_state.position_secs = start;
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let mut s = lock_state(&state);
-                                        append_to_log(
-                                            &s.log_file,
-                                            "ERROR",
-                                            &format!("Failed to decode audio bytes: {e}"),
-                                        );
-                                        s.set_toast(
-                                            format!("Failed to decode audio stream: {e}"),
-                                            true,
-                                        );
-                                        s.player_state.playing = false;
-                                        s.player_state.buffering = false;
-                                        s.player_state.current_title.clear();
-                                    }
-                                }
+                                start_decoded_source(
+                                    sink,
+                                    std::io::Cursor::new(data),
+                                    "audio bytes",
+                                    title,
+                                    video_id,
+                                    start_secs,
+                                    &state,
+                                    &mut has_active_track,
+                                );
                             }
                         }
                         PlayerCommand::Pause => {
@@ -261,41 +204,11 @@ pub fn spawn_audio_worker(
                             if let Some(vid) = s.player_state.current_video_id.take() {
                                 let pos = s.player_state.position_secs;
                                 let dur = s.player_state.duration_secs;
-                                if dur > 0.0 && pos >= dur - 5.0 {
-                                    s.playback_positions.remove(&vid);
-                                } else if pos > 5.0 {
-                                    let now = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .unwrap_or_default()
-                                        .as_secs();
-                                    let existing = s.playback_positions.get(&vid).cloned();
-                                    let title = if !s.player_state.current_title.is_empty() {
-                                        Some(s.player_state.current_title.clone())
-                                    } else {
-                                        existing.as_ref().and_then(|e| e.title.clone())
-                                    };
-                                    s.playback_positions.insert(
-                                        vid,
-                                        youtube_client_lib::utils::PlaybackProgress {
-                                            position_secs: pos,
-                                            duration_secs: dur,
-                                            updated_at: now,
-                                            title,
-                                            channel_title: existing
-                                                .as_ref()
-                                                .and_then(|e| e.channel_title.clone()),
-                                            channel_id: existing
-                                                .as_ref()
-                                                .and_then(|e| e.channel_id.clone()),
-                                            thumbnail_url: existing
-                                                .as_ref()
-                                                .and_then(|e| e.thumbnail_url.clone()),
-                                        },
-                                    );
-                                }
+                                let title = Some(s.player_state.current_title.clone());
+                                s.record_playback_progress(vid, pos, dur, title, None, None);
                                 s.save_playback_positions();
                             }
-                            s.player_state.current_title = String::new();
+                            s.player_state.current_title.clear();
                             s.player_state.position_secs = 0.0;
                             s.player_state.duration_secs = 0.0;
                         }
@@ -352,7 +265,7 @@ pub fn spawn_audio_worker(
                                         s.playback_positions.remove(&vid);
                                         s.save_playback_positions();
                                     }
-                                    s.player_state.current_title = String::new();
+                                    s.player_state.current_title.clear();
                                     s.player_state.position_secs = 0.0;
                                     s.player_state.duration_secs = 0.0;
                                     if !s.queue.is_empty()
@@ -401,38 +314,8 @@ pub fn spawn_audio_worker(
                                             );
                                         }
                                     }
-                                    if dur > 0.0 && pos >= dur - 5.0 {
-                                        s.playback_positions.remove(&vid);
-                                    } else if pos > 5.0 {
-                                        let now = std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .unwrap_or_default()
-                                            .as_secs();
-                                        let existing = s.playback_positions.get(&vid).cloned();
-                                        let title = if !s.player_state.current_title.is_empty() {
-                                            Some(s.player_state.current_title.clone())
-                                        } else {
-                                            existing.as_ref().and_then(|e| e.title.clone())
-                                        };
-                                        s.playback_positions.insert(
-                                            vid,
-                                            youtube_client_lib::utils::PlaybackProgress {
-                                                position_secs: pos,
-                                                duration_secs: dur,
-                                                updated_at: now,
-                                                title,
-                                                channel_title: existing
-                                                    .as_ref()
-                                                    .and_then(|e| e.channel_title.clone()),
-                                                channel_id: existing
-                                                    .as_ref()
-                                                    .and_then(|e| e.channel_id.clone()),
-                                                thumbnail_url: existing
-                                                    .as_ref()
-                                                    .and_then(|e| e.thumbnail_url.clone()),
-                                            },
-                                        );
-                                    }
+                                    let title = Some(s.player_state.current_title.clone());
+                                    s.record_playback_progress(vid, pos, dur, title, None, None);
                                     if last_save.elapsed() > std::time::Duration::from_secs(3) {
                                         last_save = std::time::Instant::now();
                                         s.save_playback_positions();
@@ -443,9 +326,7 @@ pub fn spawn_audio_worker(
                         }
                     }
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    break;
-                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
     });

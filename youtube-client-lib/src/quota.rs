@@ -120,26 +120,7 @@ impl QuotaTracker {
     /// Save the current quota status atomically to disk.
     pub fn save_to_file(&self, path: &Path) -> std::result::Result<(), String> {
         let status = self.status();
-        let json_bytes = serde_json::to_vec_pretty(&status)
-            .map_err(|e| format!("Failed to serialize quota status: {e}"))?;
-
-        let dir = path
-            .parent()
-            .ok_or_else(|| "Invalid quota path parent".to_string())?;
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed to create quota directory: {e}"))?;
-
-        let mut temp_file = tempfile::NamedTempFile::new_in(dir)
-            .map_err(|e| format!("Failed to create temp quota file: {e}"))?;
-        use std::io::Write;
-        temp_file
-            .write_all(&json_bytes)
-            .map_err(|e| format!("Failed to write quota temp file: {e}"))?;
-        temp_file
-            .persist(path)
-            .map_err(|e| format!("Failed to persist quota file: {e}"))?;
-
-        Ok(())
+        crate::utils::write_json_atomic(path, &status)
     }
 
     fn lock_status(&self) -> std::sync::MutexGuard<'_, QuotaStatus> {

@@ -725,29 +725,17 @@ fn spawn_mpv_ipc_sync_loop(
                         .clone()
                         .unwrap_or_else(|| video_id.clone());
 
-                    if dur > 0.0 && pos >= dur - 5.0 {
-                        s.playback_positions.remove(&active_vid);
-                    } else if pos > 5.0 {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs();
-                        s.playback_positions.insert(
-                            active_vid,
-                            youtube_client_lib::utils::PlaybackProgress {
-                                position_secs: pos,
-                                duration_secs: dur,
-                                updated_at: now,
-                                title: Some(title.clone()),
-                                channel_title: channel_title.clone(),
-                                channel_id: None,
-                                thumbnail_url: thumbnail_url.clone(),
-                            },
-                        );
-                        if last_save.elapsed() > std::time::Duration::from_secs(3) {
-                            last_save = std::time::Instant::now();
-                            s.save_playback_positions();
-                        }
+                    s.record_playback_progress(
+                        active_vid,
+                        pos,
+                        dur,
+                        Some(title.clone()),
+                        channel_title.clone(),
+                        thumbnail_url.clone(),
+                    );
+                    if pos > 5.0 && last_save.elapsed() > std::time::Duration::from_secs(3) {
+                        last_save = std::time::Instant::now();
+                        s.save_playback_positions();
                     }
 
                     if eof

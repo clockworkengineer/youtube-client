@@ -25,10 +25,7 @@ pub fn render_history_view(
         playback_positions.into_iter().collect();
     entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated_at));
 
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now_secs = youtube_client_lib::utils::now_unix_secs();
 
     ui.horizontal(|ui| {
         ui.heading(
@@ -201,14 +198,10 @@ pub fn render_history_view(
                                 }
                             }
 
-                            let format_time = |secs: f32| -> String {
-                                let total = secs.max(0.0) as u32;
-                                format!("{:02}:{:02}", total / 60, total % 60)
-                            };
-
-                            let pos_str = format_time(progress.position_secs);
+                            let pos_str =
+                                youtube_client_lib::utils::format_time_mmss(progress.position_secs);
                             let dur_str = if progress.duration_secs > 0.0 {
-                                format_time(progress.duration_secs)
+                                youtube_client_lib::utils::format_time_mmss(progress.duration_secs)
                             } else {
                                 "--:--".to_string()
                             };

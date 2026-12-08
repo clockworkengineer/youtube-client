@@ -263,94 +263,66 @@ pub fn resolve_token_cache_path() -> std::path::PathBuf {
     path
 }
 
-pub fn load_config() -> Config {
-    let local = load_config_from_dir(Path::new("."));
-    let mut merged = local.clone();
-
-    if let Some(global_dir) = get_global_config_dir() {
-        let global = load_config_from_dir(&global_dir);
-        if !local.is_valid() {
-            if merged.client_id.is_none() {
-                merged.client_id = global.client_id;
-            }
-            if merged.client_secret.is_none() {
-                merged.client_secret = global.client_secret;
-            }
-        }
-        if merged.player_path.is_none() {
-            merged.player_path = global.player_path;
-        }
-        if merged.downloads_dir.is_none() {
-            merged.downloads_dir = global.downloads_dir;
-        }
-        if merged.log_file.is_none() {
-            merged.log_file = global.log_file;
-        }
-        if merged.cookies_file.is_none() {
-            merged.cookies_file = global.cookies_file;
-        }
-        if merged.cookies_from_browser.is_none() {
-            merged.cookies_from_browser = global.cookies_from_browser;
-        }
-        if merged.volume.is_none() {
-            merged.volume = global.volume;
-        }
-        if merged.window_pos.is_none() {
-            merged.window_pos = global.window_pos;
-        }
-        if merged.window_size.is_none() {
-            merged.window_size = global.window_size;
-        }
-        if merged.window_maximized.is_none() {
-            merged.window_maximized = global.window_maximized;
-        }
-        if merged.preferred_resolution.is_none() {
-            merged.preferred_resolution = global.preferred_resolution;
-        }
-        if merged.preferred_audio_bitrate.is_none() {
-            merged.preferred_audio_bitrate = global.preferred_audio_bitrate;
-        }
-        if merged.sponsorblock_enabled.is_none() {
-            merged.sponsorblock_enabled = global.sponsorblock_enabled;
-        }
-        if merged.sponsorblock_categories.is_none() {
-            merged.sponsorblock_categories = global.sponsorblock_categories;
-        }
-        if merged.local_mode.is_none() {
-            merged.local_mode = global.local_mode;
-        }
-        if merged.invidious_instance.is_none() {
-            merged.invidious_instance = global.invidious_instance;
-        }
-        if merged.hide_shorts.is_none() {
-            merged.hide_shorts = global.hide_shorts;
-        }
-        if merged.dearrow_enabled.is_none() {
-            merged.dearrow_enabled = global.dearrow_enabled;
-        }
-        if merged.distraction_free_mode.is_none() {
-            merged.distraction_free_mode = global.distraction_free_mode;
-        }
-        if merged.blocked_keywords.is_none() {
-            merged.blocked_keywords = global.blocked_keywords;
-        }
-        if merged.embed_subtitles.is_none() {
-            merged.embed_subtitles = global.embed_subtitles;
-        }
-        if merged.embed_metadata.is_none() {
-            merged.embed_metadata = global.embed_metadata;
-        }
-        if merged.sponsorblock_remove_downloads.is_none() {
-            merged.sponsorblock_remove_downloads = global.sponsorblock_remove_downloads;
-        }
-        if merged.proxy_url.is_none() {
-            merged.proxy_url = global.proxy_url;
-        }
-        if merged.theme.is_none() {
-            merged.theme = global.theme;
+impl Config {
+    /// Merge unset (`None`) fields from a lower-precedence fallback configuration.
+    pub fn merge_fallback(self, fallback: Config) -> Config {
+        let keep_local_creds = self.is_valid();
+        Config {
+            client_id: if keep_local_creds {
+                self.client_id
+            } else {
+                self.client_id.or(fallback.client_id)
+            },
+            client_secret: if keep_local_creds {
+                self.client_secret
+            } else {
+                self.client_secret.or(fallback.client_secret)
+            },
+            player_path: self.player_path.or(fallback.player_path),
+            downloads_dir: self.downloads_dir.or(fallback.downloads_dir),
+            log_file: self.log_file.or(fallback.log_file),
+            cookies_file: self.cookies_file.or(fallback.cookies_file),
+            cookies_from_browser: self.cookies_from_browser.or(fallback.cookies_from_browser),
+            volume: self.volume.or(fallback.volume),
+            window_pos: self.window_pos.or(fallback.window_pos),
+            window_size: self.window_size.or(fallback.window_size),
+            window_maximized: self.window_maximized.or(fallback.window_maximized),
+            api_key: self.api_key.or(fallback.api_key),
+            preferred_resolution: self.preferred_resolution.or(fallback.preferred_resolution),
+            preferred_audio_bitrate: self
+                .preferred_audio_bitrate
+                .or(fallback.preferred_audio_bitrate),
+            sponsorblock_enabled: self.sponsorblock_enabled.or(fallback.sponsorblock_enabled),
+            sponsorblock_categories: self
+                .sponsorblock_categories
+                .or(fallback.sponsorblock_categories),
+            local_mode: self.local_mode.or(fallback.local_mode),
+            invidious_instance: self.invidious_instance.or(fallback.invidious_instance),
+            hide_shorts: self.hide_shorts.or(fallback.hide_shorts),
+            dearrow_enabled: self.dearrow_enabled.or(fallback.dearrow_enabled),
+            distraction_free_mode: self
+                .distraction_free_mode
+                .or(fallback.distraction_free_mode),
+            blocked_keywords: self.blocked_keywords.or(fallback.blocked_keywords),
+            embed_subtitles: self.embed_subtitles.or(fallback.embed_subtitles),
+            embed_metadata: self.embed_metadata.or(fallback.embed_metadata),
+            sponsorblock_remove_downloads: self
+                .sponsorblock_remove_downloads
+                .or(fallback.sponsorblock_remove_downloads),
+            proxy_url: self.proxy_url.or(fallback.proxy_url),
+            theme: self.theme.or(fallback.theme),
         }
     }
-    merged
+}
+
+pub fn load_config() -> Config {
+    let local = load_config_from_dir(Path::new("."));
+    if let Some(global_dir) = get_global_config_dir() {
+        let global = load_config_from_dir(&global_dir);
+        local.merge_fallback(global)
+    } else {
+        local
+    }
 }
 
 /// Save configuration to the appropriate `config.json` file.

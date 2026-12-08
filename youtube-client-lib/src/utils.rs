@@ -493,25 +493,84 @@ pub fn load_playback_positions_from_file(
     std::collections::HashMap::new()
 }
 
+/// Current Unix timestamp in seconds (UTC).
+pub fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Convert days since Unix epoch (1970-01-01) to Gregorian `(year, month, day)` using Howard Hinnant's algorithm.
+pub fn unix_days_to_ymd(mut days: i64) -> (i64, u32, u32) {
+    days += 719468;
+    let era = if days >= 0 { days } else { days - 146096 } / 146097;
+    let doe = (days - era * 146097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// Format a Unix timestamp in seconds into an ISO 8601 / RFC 3339 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_unix_to_rfc3339(total_secs: u64) -> String {
+    let sec = (total_secs % 60) as u32;
+    let total_mins = total_secs / 60;
+    let min = (total_mins % 60) as u32;
+    let total_hours = total_mins / 60;
+    let hour = (total_hours % 24) as u32;
+    let (y, m, d) = unix_days_to_ymd((total_hours / 24) as i64);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+/// Format a playback duration in seconds as `MM:SS`.
+pub fn format_time_mmss(secs: f32) -> String {
+    let total = secs.max(0.0) as u32;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Format a large numeric counter compactly (e.g. `1.2K`, `3.45M`, `1.20B`).
+pub fn format_metric_compact(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Format a byte count into a human-readable size (`MB` / `GB`).
+pub fn format_file_size(bytes: u64) -> String {
+    let mb = (bytes as f64) / 1024.0 / 1024.0;
+    if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+/// Serialize `value` as pretty JSON and write it atomically to `path`.
+pub fn write_json_atomic<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> Result<(), String> {
+    let content = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_atomic(path, &content)
+}
+
 /// Save playback progress map to a JSON file atomically using a temporary file.
 pub fn save_playback_positions_to_file(
     path: &Path,
     positions: &std::collections::HashMap<String, PlaybackProgress>,
 ) -> Result<(), String> {
-    let content = serde_json::to_string_pretty(positions).map_err(|e| e.to_string())?;
-
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() && !parent.exists() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(content.as_bytes())
-        .map_err(|e| e.to_string())?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| e.to_string())?;
-
-    Ok(())
+    write_json_atomic(path, positions)
 }
 
 /// An entry representing recorded watch progress for a video.
@@ -579,34 +638,17 @@ pub fn save_string_set_to_file(
     set: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let list: Vec<&String> = set.iter().collect();
-    let content = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    write_atomic(path, &content)
+    write_json_atomic(path, &list)
 }
 
 fn format_current_timestamp() -> String {
-    let dur = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let total_secs = dur.as_secs();
+    let total_secs = now_unix_secs();
     let sec = (total_secs % 60) as u32;
     let total_mins = total_secs / 60;
     let min = (total_mins % 60) as u32;
     let total_hours = total_mins / 60;
     let hour = (total_hours % 24) as u32;
-    let mut days = (total_hours / 24) as i64;
-
-    // Howard Hinnant's algorithm for Gregorian date calculation from epoch days
-    days += 719468;
-    let era = if days >= 0 { days } else { days - 146096 } / 146097;
-    let doe = (days - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-
+    let (y, m, d) = unix_days_to_ymd((total_hours / 24) as i64);
     format!("{y:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
 }
 

@@ -1,4 +1,4 @@
-use crate::types::{AppState, PendingAction};
+use crate::types::{AppState, PendingAction, SettingsUpdate};
 use crate::views::help_badge;
 use eframe::egui;
 
@@ -64,6 +64,41 @@ impl Default for SettingsFormState {
 }
 
 impl SettingsFormState {
+    /// Convert the current form state into a `PendingAction::SaveSettings` payload.
+    pub fn to_save_action(&self) -> PendingAction {
+        let non_empty = |s: &str| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+        let blocked_keywords = self
+            .blocked_keywords_input
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        PendingAction::SaveSettings(Box::new(SettingsUpdate {
+            player_path: non_empty(&self.player_path),
+            downloads_dir: non_empty(&self.downloads_dir),
+            cookies_from_browser: non_empty(&self.cookies_from_browser),
+            preferred_resolution: non_empty(&self.preferred_resolution),
+            preferred_audio_bitrate: non_empty(&self.preferred_audio_bitrate),
+            sponsorblock_enabled: self.sponsorblock_enabled,
+            sponsorblock_categories: self.sponsorblock_categories.clone(),
+            local_mode: self.local_mode,
+            invidious_instance: non_empty(&self.invidious_instance),
+            hide_shorts: self.hide_shorts,
+            dearrow_enabled: self.dearrow_enabled,
+            distraction_free_mode: self.distraction_free_mode,
+            blocked_keywords,
+            embed_subtitles: self.embed_subtitles,
+            embed_metadata: self.embed_metadata,
+            sponsorblock_remove_downloads: self.sponsorblock_remove_downloads,
+            proxy_url: non_empty(&self.proxy_url),
+            theme: self.theme.clone(),
+        }))
+    }
+
     pub fn reset_to_defaults(&mut self) {
         self.player_path.clear();
         self.downloads_dir = "downloads".to_string();
@@ -115,7 +150,7 @@ pub fn render_settings_view(
             .on_hover_text("Save configuration changes to disk (Ctrl+S)")
             .clicked()
         {
-            action = Some(build_save_settings_action(form_state));
+            action = Some(form_state.to_save_action());
         }
         if ui
             .button("↺ Reset Defaults")
@@ -786,7 +821,7 @@ pub fn render_settings_view(
                     .on_hover_text("Save configuration changes to disk (Ctrl+S)")
                     .clicked()
                 {
-                    action = Some(build_save_settings_action(form_state));
+                    action = Some(form_state.to_save_action());
                 }
             });
             ui.add_space(12.0);
@@ -795,72 +830,4 @@ pub fn render_settings_view(
     ui.data_mut(|d| d.insert_temp(confirm_signout_id, confirm_signout));
 
     action
-}
-
-fn build_save_settings_action(form_state: &SettingsFormState) -> PendingAction {
-    let player = if form_state.player_path.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.player_path.trim().to_string())
-    };
-    let dir = if form_state.downloads_dir.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.downloads_dir.trim().to_string())
-    };
-    let cookies = if form_state.cookies_from_browser.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.cookies_from_browser.trim().to_string())
-    };
-    let res = if form_state.preferred_resolution.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.preferred_resolution.trim().to_string())
-    };
-    let bitrate = if form_state.preferred_audio_bitrate.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.preferred_audio_bitrate.trim().to_string())
-    };
-
-    let invidious = if form_state.invidious_instance.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.invidious_instance.trim().to_string())
-    };
-
-    let blocked_keywords: Vec<String> = form_state
-        .blocked_keywords_input
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let proxy_url = if form_state.proxy_url.trim().is_empty() {
-        None
-    } else {
-        Some(form_state.proxy_url.trim().to_string())
-    };
-
-    PendingAction::SaveSettings {
-        player_path: player,
-        downloads_dir: dir,
-        cookies_from_browser: cookies,
-        preferred_resolution: res,
-        preferred_audio_bitrate: bitrate,
-        sponsorblock_enabled: form_state.sponsorblock_enabled,
-        sponsorblock_categories: form_state.sponsorblock_categories.clone(),
-        local_mode: form_state.local_mode,
-        invidious_instance: invidious,
-        hide_shorts: form_state.hide_shorts,
-        dearrow_enabled: form_state.dearrow_enabled,
-        distraction_free_mode: form_state.distraction_free_mode,
-        blocked_keywords,
-        embed_subtitles: form_state.embed_subtitles,
-        embed_metadata: form_state.embed_metadata,
-        sponsorblock_remove_downloads: form_state.sponsorblock_remove_downloads,
-        proxy_url,
-        theme: form_state.theme.clone(),
-    }
 }

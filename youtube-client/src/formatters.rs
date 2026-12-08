@@ -402,15 +402,9 @@ impl OutputFormatter<HistoryEntry> for TableFormatter {
             &[6, 15, 20, 12],
             items,
             |entry, idx| {
-                let format_time = |secs: f32| -> String {
-                    let total = secs.max(0.0) as u32;
-                    let m = total / 60;
-                    let s = total % 60;
-                    format!("{m:02}:{s:02}")
-                };
-                let pos = format_time(entry.progress.position_secs);
+                let pos = youtube_client_lib::utils::format_time_mmss(entry.progress.position_secs);
                 let dur = if entry.progress.duration_secs > 0.0 {
-                    format_time(entry.progress.duration_secs)
+                    youtube_client_lib::utils::format_time_mmss(entry.progress.duration_secs)
                 } else {
                     "--:--".to_string()
                 };

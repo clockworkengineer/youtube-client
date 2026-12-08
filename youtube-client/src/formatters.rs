@@ -433,6 +433,41 @@ impl OutputFormatter<HistoryEntry> for TableFormatter {
 // Selector Helper
 // ---------------------------------------------------------------------------
 
+/// Extensible output format selector for CLI commands (Open/Closed Principle).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputFormat {
+    Table,
+    Json,
+    Csv,
+}
+
+impl OutputFormat {
+    pub fn parse_format(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "table" | "text" => Ok(Self::Table),
+            "json" => Ok(Self::Json),
+            "csv" => Ok(Self::Csv),
+            other => Err(format!(
+                "Unsupported output format '{other}'. Use 'table', 'json', or 'csv'."
+            )),
+        }
+    }
+}
+
+/// Select an appropriate formatter based on [`OutputFormat`].
+pub fn select_formatter_by_format<T: 'static>(format: OutputFormat) -> Box<dyn OutputFormatter<T>>
+where
+    TableFormatter: OutputFormatter<T>,
+    JsonFormatter: OutputFormatter<T>,
+    CsvFormatter: OutputFormatter<T>,
+{
+    match format {
+        OutputFormat::Table => Box::new(TableFormatter),
+        OutputFormat::Json => Box::new(JsonFormatter),
+        OutputFormat::Csv => Box::new(CsvFormatter),
+    }
+}
+
 /// Select an appropriate formatter based on the `json` boolean flag.
 pub fn select_formatter<T: 'static>(json: bool) -> Box<dyn OutputFormatter<T>>
 where

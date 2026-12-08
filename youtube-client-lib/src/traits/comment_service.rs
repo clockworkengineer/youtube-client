@@ -1,7 +1,8 @@
 use crate::Result;
 use crate::models::{Comment, Page};
 
-pub trait CommentService: Send + Sync {
+/// Read-only comment query operations (Interface Segregation Principle).
+pub trait CommentReader: Send + Sync {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>>;
     async fn fetch_comments_page(
         &self,
@@ -13,5 +14,14 @@ pub trait CommentService: Send + Sync {
         let items = self.fetch_comments(video_id).await?;
         Ok(Page::new(items, None))
     }
+}
+
+/// Authenticated comment publishing operations (Interface Segregation Principle).
+pub trait CommentWriter: Send + Sync {
     async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment>;
 }
+
+/// Combined read + write comment service trait.
+pub trait CommentService: CommentReader + CommentWriter {}
+
+impl<T: CommentReader + CommentWriter> CommentService for T {}

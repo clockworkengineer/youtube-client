@@ -1,9 +1,6 @@
 use crate::commands::context::CliContext;
 use std::path::PathBuf;
-use youtube_client_lib::{
-    NewPipeJsonFormat, OpmlFormat, SubscriptionFormat, SubscriptionFormatRegistry,
-    SubscriptionImport, TakeoutCsvFormat,
-};
+use youtube_client_lib::{SubscriptionFormatRegistry, SubscriptionImport};
 
 pub async fn execute_subscribe(ctx: &CliContext, channel_id: String) -> anyhow::Result<()> {
     let client = ctx.get_client().await?;
@@ -21,6 +18,29 @@ pub async fn execute_unsubscribe(ctx: &CliContext, subscription_id: String) -> a
     Ok(())
 }
 
+fn resolve_registered_format(
+    registry: &SubscriptionFormatRegistry,
+    format: &str,
+) -> anyhow::Result<std::sync::Arc<dyn youtube_client_lib::SubscriptionFormat>> {
+    let fmt_lower = format.trim().to_ascii_lowercase();
+    let canonical = match fmt_lower.as_str() {
+        "opml" | "xml" => "opml",
+        "csv" | "takeout" | "takeout_csv" => "csv",
+        "json" | "newpipe" | "newpipe_json" => "json",
+        "freetube" | "db" | "freetube_db" => "freetube",
+        other => other,
+    };
+    registry.get_format(canonical).ok_or_else(|| {
+        let supported = registry
+            .formats()
+            .iter()
+            .map(|f| f.id())
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow::anyhow!("Unsupported format '{fmt_lower}'. Supported formats: {supported}.")
+    })
+}
+
 pub async fn execute_export_subscriptions(
     ctx: &CliContext,
     format: String,
@@ -29,37 +49,14 @@ pub async fn execute_export_subscriptions(
     let client = ctx.get_client().await?;
     println!("Fetching all subscriptions for export...");
 
-    let mut all_subs = Vec::new();
-    let mut next_token = None;
-    loop {
-        let page = client
-            .list_subscriptions_page(50, next_token.as_deref())
-            .await?;
-        all_subs.extend(page.items);
-        if let Some(token) = page.next_page_token {
-            next_token = Some(token);
-        } else {
-            break;
-        }
-    }
-
+    let all_subs = client.list_all_subscriptions(100).await?;
     let imports: Vec<SubscriptionImport> = all_subs.iter().map(SubscriptionImport::from).collect();
 
-    let fmt_lower = format.trim().to_ascii_lowercase();
-    let serialized = match fmt_lower.as_str() {
-        "opml" | "xml" => OpmlFormat
-            .serialize(&imports)
-            .map_err(|e| anyhow::anyhow!(e))?,
-        "csv" | "takeout" | "takeout_csv" => TakeoutCsvFormat
-            .serialize(&imports)
-            .map_err(|e| anyhow::anyhow!(e))?,
-        "json" | "newpipe" | "newpipe_json" => NewPipeJsonFormat
-            .serialize(&imports)
-            .map_err(|e| anyhow::anyhow!(e))?,
-        other => {
-            anyhow::bail!("Unsupported export format '{other}'. Use 'opml', 'csv', or 'json'.")
-        }
-    };
+    let registry = SubscriptionFormatRegistry::with_defaults();
+    let handler = resolve_registered_format(&registry, &format)?;
+    let serialized = handler
+        .serialize(&imports)
+        .map_err(|e| anyhow::anyhow!(e))?;
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -70,7 +67,7 @@ pub async fn execute_export_subscriptions(
     println!(
         "✓ Exported {} subscriptions ({}) to {}",
         imports.len(),
-        fmt_lower,
+        handler.id(),
         output.display()
     );
     Ok(())
@@ -84,21 +81,15 @@ pub async fn execute_import_subscriptions(
     let content = std::fs::read_to_string(&file)
         .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {e}", file.display()))?;
 
+    let registry = SubscriptionFormatRegistry::with_defaults();
     let fmt_lower = format.trim().to_ascii_lowercase();
-    let imports = match fmt_lower.as_str() {
-        "auto" => SubscriptionFormatRegistry::with_defaults()
+    let imports = if fmt_lower == "auto" {
+        registry
             .import_auto_detect(&content, Some(&file))
-            .map_err(|e| anyhow::anyhow!(e))?,
-        "opml" | "xml" => OpmlFormat.parse(&content).map_err(|e| anyhow::anyhow!(e))?,
-        "csv" | "takeout" | "takeout_csv" => TakeoutCsvFormat
-            .parse(&content)
-            .map_err(|e| anyhow::anyhow!(e))?,
-        "json" | "newpipe" | "newpipe_json" => NewPipeJsonFormat
-            .parse(&content)
-            .map_err(|e| anyhow::anyhow!(e))?,
-        other => anyhow::bail!(
-            "Unsupported import format '{other}'. Use 'auto', 'opml', 'csv', or 'json'."
-        ),
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        let handler = resolve_registered_format(&registry, &fmt_lower)?;
+        handler.parse(&content).map_err(|e| anyhow::anyhow!(e))?
     };
 
     println!(

@@ -1,6 +1,8 @@
+use crate::types::PendingAction;
 use eframe::egui;
 
-pub fn render_about_view(ui: &mut egui::Ui) {
+pub fn render_about_view(ui: &mut egui::Ui) -> Option<PendingAction> {
+    let mut action = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -124,13 +126,19 @@ pub fn render_about_view(ui: &mut egui::Ui) {
 
             ui.horizontal(|ui| {
                 if ui.button("☕ Support on Buy Me a Coffee").clicked() {
-                    let _ = open::that("https://buymeacoffee.com/roberttizz1");
+                    action = Some(PendingAction::OpenInBrowser {
+                        url: "https://buymeacoffee.com/roberttizz1".to_string(),
+                    });
                 }
                 ui.add_space(15.0);
                 if ui.button("🌐 Google Cloud Console").clicked() {
-                    let _ = open::that("https://console.cloud.google.com/");
+                    action = Some(PendingAction::OpenInBrowser {
+                        url: "https://console.cloud.google.com/".to_string(),
+                    });
                 }
             });
             ui.add_space(12.0);
         });
+
+    action
 }

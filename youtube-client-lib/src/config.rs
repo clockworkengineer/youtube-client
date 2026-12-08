@@ -64,6 +64,109 @@ pub struct Config {
     pub theme: Option<String>,
 }
 
+/// Segregated authentication & privacy settings view (Interface Segregation Principle).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthConfig {
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub api_key: Option<String>,
+    pub cookies_file: Option<String>,
+    pub cookies_from_browser: Option<String>,
+    pub local_mode: bool,
+    pub invidious_instance: Option<String>,
+}
+
+/// Segregated download settings view (Interface Segregation Principle).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadConfig {
+    pub downloads_dir: Option<String>,
+    pub preferred_resolution: Option<String>,
+    pub preferred_audio_bitrate: Option<String>,
+    pub embed_subtitles: bool,
+    pub embed_metadata: bool,
+    pub sponsorblock_remove_downloads: bool,
+    pub proxy_url: Option<String>,
+}
+
+/// Segregated media playback & enrichment settings view (Interface Segregation Principle).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackConfig {
+    pub player_path: Option<String>,
+    pub volume: f32,
+    pub sponsorblock_enabled: bool,
+    pub sponsorblock_categories: Vec<String>,
+    pub dearrow_enabled: bool,
+}
+
+/// Segregated GUI appearance & window layout settings view (Interface Segregation Principle).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiConfig {
+    pub theme: String,
+    pub distraction_free_mode: bool,
+    pub hide_shorts: bool,
+    pub blocked_keywords: Vec<String>,
+    pub window_pos: Option<[f32; 2]>,
+    pub window_size: Option<[f32; 2]>,
+    pub window_maximized: bool,
+    pub log_file: Option<String>,
+}
+
+impl Config {
+    /// Project only authentication and privacy settings.
+    pub fn auth_config(&self) -> AuthConfig {
+        AuthConfig {
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            api_key: self.api_key.clone(),
+            cookies_file: self.cookies_file.clone(),
+            cookies_from_browser: self.cookies_from_browser.clone(),
+            local_mode: self.local_mode.unwrap_or(false),
+            invidious_instance: self.invidious_instance.clone(),
+        }
+    }
+
+    /// Project only download settings.
+    pub fn download_config(&self) -> DownloadConfig {
+        DownloadConfig {
+            downloads_dir: self.downloads_dir.clone(),
+            preferred_resolution: self.preferred_resolution.clone(),
+            preferred_audio_bitrate: self.preferred_audio_bitrate.clone(),
+            embed_subtitles: self.embed_subtitles.unwrap_or(false),
+            embed_metadata: self.embed_metadata.unwrap_or(true),
+            sponsorblock_remove_downloads: self.sponsorblock_remove_downloads.unwrap_or(false),
+            proxy_url: self.proxy_url.clone(),
+        }
+    }
+
+    /// Project only playback and enrichment settings.
+    pub fn playback_config(&self) -> PlaybackConfig {
+        PlaybackConfig {
+            player_path: self.player_path.clone(),
+            volume: self.volume.unwrap_or(1.0),
+            sponsorblock_enabled: self.sponsorblock_enabled.unwrap_or(true),
+            sponsorblock_categories: self
+                .sponsorblock_categories
+                .clone()
+                .unwrap_or_else(|| vec!["sponsor".into(), "selfpromo".into()]),
+            dearrow_enabled: self.dearrow_enabled.unwrap_or(true),
+        }
+    }
+
+    /// Project only GUI appearance and window geometry settings.
+    pub fn ui_config(&self) -> UiConfig {
+        UiConfig {
+            theme: self.theme.clone().unwrap_or_else(|| "dark".to_string()),
+            distraction_free_mode: self.distraction_free_mode.unwrap_or(false),
+            hide_shorts: self.hide_shorts.unwrap_or(false),
+            blocked_keywords: self.blocked_keywords.clone().unwrap_or_default(),
+            window_pos: self.window_pos,
+            window_size: self.window_size,
+            window_maximized: self.window_maximized.unwrap_or(false),
+            log_file: self.log_file.clone(),
+        }
+    }
+}
+
 /// Resolve the path for the client log file.
 /// Precedence:
 /// 1. Explicit CLI parameter override (if provided)

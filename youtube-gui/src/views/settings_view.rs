@@ -80,6 +80,7 @@ impl SettingsFormState {
         PendingAction::SaveSettings(Box::new(SettingsUpdate {
             player_path: non_empty(&self.player_path),
             downloads_dir: non_empty(&self.downloads_dir),
+            cookies_file: non_empty(&self.cookies_file),
             cookies_from_browser: non_empty(&self.cookies_from_browser),
             preferred_resolution: non_empty(&self.preferred_resolution),
             preferred_audio_bitrate: non_empty(&self.preferred_audio_bitrate),
@@ -179,17 +180,12 @@ pub fn render_settings_view(
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Theme Preset:");
-                        for (id, label) in [
-                            ("dark", "🌑 Dark (Default)"),
-                            ("light", "☀ Light"),
-                            ("oled", "⬛ OLED Black"),
-                            ("catppuccin", "🐱 Catppuccin Mocha"),
-                        ] {
+                        for preset in crate::theme::THEME_PRESETS {
                             if ui
-                                .selectable_label(form_state.theme == id, label)
+                                .selectable_label(form_state.theme == preset.id, preset.label)
                                 .clicked()
                             {
-                                form_state.theme = id.to_string();
+                                form_state.theme = preset.id.to_string();
                             }
                         }
                     });

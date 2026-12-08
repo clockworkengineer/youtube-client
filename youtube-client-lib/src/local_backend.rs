@@ -21,7 +21,8 @@ use crate::models::{
 };
 use crate::rss::fetch_channel_videos_via_rss;
 use crate::traits::{
-    CommentService, MediaDownloader, PlaylistService, SubscriptionService, VideoService,
+    BackendCapabilities, CommentReader, CommentWriter, MediaDownloader, PlaylistMutator,
+    PlaylistReader, SubscriptionMutator, SubscriptionReader, VideoMutator, VideoReader,
 };
 use crate::utils::{
     default_http_client, fetch_dislike_count, is_valid_channel_id, is_valid_video_id,
@@ -138,150 +139,9 @@ impl LocalPrivacyBackend {
         download_video_with_options(video_id, output_path, options, progress_callback).await
     }
 
-    /// Helper to run `yt-dlp --dump-single-json` and parse the resulting JSON value.
-    async fn run_ytdlp_json(args: &[&str]) -> Result<serde_json::Value> {
-        let mut cmd = tokio::process::Command::new("yt-dlp");
-        cmd.arg("--dump-single-json").arg("--no-warnings");
-        for a in args {
-            cmd.arg(a);
-        }
-
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-        let output = match cmd.output().await {
-            Ok(out) => out,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(YoutubeError::YtDlpMissing(e.to_string()));
-            }
-            Err(e) => return Err(YoutubeError::Io(e)),
-        };
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(YoutubeError::Other(format!(
-                "yt-dlp metadata extraction failed: {}",
-                stderr.trim()
-            )));
-        }
-
-        serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .map_err(|e| YoutubeError::Other(format!("Failed to parse yt-dlp JSON metadata: {e}")))
-    }
-
-    /// Search YouTube via Invidious API if configured.
-    async fn search_via_invidious(
-        &self,
-        instance: &str,
-        query: &str,
-        limit: u32,
-    ) -> Option<Vec<Video>> {
-        let resp = self
-            .http_client
-            .get(format!("{instance}/api/v1/search"))
-            .query(&[("q", query), ("type", "video")])
-            .send()
-            .await
-            .ok()?;
-
-        if !resp.status().is_success() {
-            return None;
-        }
-
-        let items = resp.json::<Vec<serde_json::Value>>().await.ok()?;
-        let videos: Vec<Video> = items
-            .into_iter()
-            .take(limit as usize)
-            .filter_map(|v| {
-                let id = v.get("videoId")?.as_str()?.to_string();
-                let title = v.get("title")?.as_str()?.to_string();
-                let description = v
-                    .get("description")
-                    .and_then(|d| d.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let channel_title = v
-                    .get("author")
-                    .and_then(|a| a.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let published_at = v
-                    .get("publishedText")
-                    .and_then(|p| p.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let thumbnail_url = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
-                Some(Video::new(
-                    id,
-                    title,
-                    description,
-                    published_at,
-                    thumbnail_url,
-                    channel_title,
-                ))
-            })
-            .collect();
-
-        if videos.is_empty() {
-            None
-        } else {
-            Some(videos)
-        }
-    }
-
     /// Parse a yt-dlp flat-playlist search JSON response into a list of [`Video`] items.
     pub fn parse_ytdlp_search_json(val: &serde_json::Value) -> Vec<Video> {
-        let Some(entries) = val.get("entries").and_then(|e| e.as_array()) else {
-            return Vec::new();
-        };
-
-        entries
-            .iter()
-            .filter_map(|entry| {
-                let id = entry.get("id").and_then(|v| v.as_str())?.to_string();
-                if id.is_empty() {
-                    return None;
-                }
-                let title = entry
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&id)
-                    .to_string();
-                let description = entry
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let channel_title = entry
-                    .get("channel")
-                    .or_else(|| entry.get("uploader"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let published_at = entry
-                    .get("upload_date")
-                    .and_then(|v| v.as_str())
-                    .map(format_yyyymmdd_to_iso)
-                    .unwrap_or_default();
-                let thumbnail_url = entry
-                    .get("thumbnails")
-                    .and_then(|t| t.as_array())
-                    .and_then(|arr| arr.last())
-                    .and_then(|t| t.get("url"))
-                    .and_then(|u| u.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
-
-                Some(Video::new(
-                    id,
-                    title,
-                    description,
-                    published_at,
-                    thumbnail_url,
-                    channel_title,
-                ))
-            })
-            .collect()
+        crate::ytdlp_metadata::YtDlpMetadataClient::parse_search_json(val)
     }
 
     /// Parse a yt-dlp single-video JSON payload into [`VideoDetails`].
@@ -289,91 +149,18 @@ impl LocalPrivacyBackend {
         val: &serde_json::Value,
         dislike_count: Option<u64>,
     ) -> Result<VideoDetails> {
-        let id = val
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| YoutubeError::Other("Missing video ID in yt-dlp output".to_string()))?
-            .to_string();
-        let title = val
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&id)
-            .to_string();
-        let description = val
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let published_at = val
-            .get("upload_date")
-            .and_then(|v| v.as_str())
-            .map(format_yyyymmdd_to_iso)
-            .unwrap_or_default();
-        let channel_id = val
-            .get("channel_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let channel_title = val
-            .get("channel")
-            .or_else(|| val.get("uploader"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let thumbnail_url = val
-            .get("thumbnail")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
-        let view_count = val.get("view_count").and_then(|v| v.as_u64()).unwrap_or(0);
-        let like_count = val.get("like_count").and_then(|v| v.as_u64()).unwrap_or(0);
-        let comment_count = val
-            .get("comment_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let duration_seconds = val
-            .get("duration")
-            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
-            .unwrap_or(0);
-        let duration_formatted = VideoDetails::format_duration(duration_seconds);
-        let tags = val
-            .get("tags")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|t| t.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Ok(VideoDetails {
-            id,
-            title,
-            description,
-            published_at,
-            channel_id,
-            channel_title,
-            thumbnail_url,
-            view_count,
-            like_count,
-            comment_count,
-            duration_seconds,
-            duration_formatted,
-            tags,
-            dislike_count,
-        })
+        crate::ytdlp_metadata::YtDlpMetadataClient::parse_video_details(val, dislike_count)
     }
 }
 
-fn format_yyyymmdd_to_iso(s: &str) -> String {
-    if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) {
-        format!("{}-{}-{}T00:00:00Z", &s[0..4], &s[4..6], &s[6..8])
-    } else {
-        s.to_string()
+impl LocalPrivacyBackend {
+    /// Return the runtime capabilities advertised by Local Privacy Mode.
+    pub const fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities::local_privacy()
     }
 }
 
-impl SubscriptionService for LocalPrivacyBackend {
+impl SubscriptionReader for LocalPrivacyBackend {
     async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
         let mut subs = self.store.list_subscriptions(None);
         if max_results > 0 && subs.len() > max_results as usize {
@@ -381,7 +168,9 @@ impl SubscriptionService for LocalPrivacyBackend {
         }
         Ok(subs)
     }
+}
 
+impl SubscriptionMutator for LocalPrivacyBackend {
     async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
         if !is_valid_channel_id(channel_id) {
             return Err(YoutubeError::InvalidInput(format!(
@@ -416,7 +205,7 @@ impl SubscriptionService for LocalPrivacyBackend {
     }
 }
 
-impl PlaylistService for LocalPrivacyBackend {
+impl PlaylistReader for LocalPrivacyBackend {
     async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
         let mut pls = self.store.list_playlists();
         if max_results > 0 && pls.len() > max_results as usize {
@@ -436,7 +225,9 @@ impl PlaylistService for LocalPrivacyBackend {
         }
         Ok(vids)
     }
+}
 
+impl PlaylistMutator for LocalPrivacyBackend {
     async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
         if !is_valid_video_id(video_id) {
             return Err(YoutubeError::InvalidInput(format!(
@@ -487,7 +278,7 @@ impl PlaylistService for LocalPrivacyBackend {
     }
 }
 
-impl VideoService for LocalPrivacyBackend {
+impl VideoReader for LocalPrivacyBackend {
     async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
         let mut videos = fetch_channel_videos_via_rss(&self.http_client, channel_id)
             .await
@@ -519,7 +310,8 @@ impl VideoService for LocalPrivacyBackend {
 
         // 1. Try configured Invidious instance first if set
         if let Some(ref instance) = self.invidious_instance {
-            if let Some(mut vids) = self.search_via_invidious(instance, trimmed, limit).await {
+            let inv = crate::invidious::InvidiousClient::new(self.http_client.clone(), instance);
+            if let Some(mut vids) = inv.search_videos(trimmed, limit).await {
                 let rules = self.store.filter_rules();
                 vids.retain(|v| !rules.should_hide(v));
                 return Ok(vids);
@@ -531,17 +323,16 @@ impl VideoService for LocalPrivacyBackend {
             Some(SearchOrder::Date) => format!("ytsearchdate{limit}:{trimmed}"),
             _ => format!("ytsearch{limit}:{trimmed}"),
         };
-        let val = Self::run_ytdlp_json(&["--flat-playlist", "--", &prefix]).await?;
+        let val = crate::ytdlp_metadata::YtDlpMetadataClient::run_json(&[
+            "--flat-playlist",
+            "--",
+            &prefix,
+        ])
+        .await?;
         let mut videos = Self::parse_ytdlp_search_json(&val);
         let rules = self.store.filter_rules();
         videos.retain(|v| !rules.should_hide(v));
         Ok(videos)
-    }
-
-    async fn rate_video(&self, _video_id: &str, _rating: &str) -> Result<()> {
-        Err(YoutubeError::AuthenticationRequired(
-            "Rating videos on YouTube requires signing in with a Google account.".to_string(),
-        ))
     }
 
     async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
@@ -552,8 +343,10 @@ impl VideoService for LocalPrivacyBackend {
         }
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         let args = ["--no-playlist", "--", url.as_str()];
-        let (json_res, dislikes) =
-            tokio::join!(Self::run_ytdlp_json(&args), fetch_dislike_count(video_id));
+        let (json_res, dislikes) = tokio::join!(
+            crate::ytdlp_metadata::YtDlpMetadataClient::run_json(&args),
+            fetch_dislike_count(video_id)
+        );
         let val = json_res?;
         Self::parse_ytdlp_video_details(&val, dislikes)
     }
@@ -569,7 +362,15 @@ impl VideoService for LocalPrivacyBackend {
     }
 }
 
-impl CommentService for LocalPrivacyBackend {
+impl VideoMutator for LocalPrivacyBackend {
+    async fn rate_video(&self, _video_id: &str, _rating: &str) -> Result<()> {
+        Err(YoutubeError::AuthenticationRequired(
+            "Rating videos on YouTube requires signing in with a Google account.".to_string(),
+        ))
+    }
+}
+
+impl CommentReader for LocalPrivacyBackend {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         let page = self.fetch_comments_page(video_id, 20, None).await?;
         Ok(page.items)
@@ -589,54 +390,18 @@ impl CommentService for LocalPrivacyBackend {
 
         // Try Invidious comments API if configured
         if let Some(ref instance) = self.invidious_instance {
-            if let Ok(resp) = self
-                .http_client
-                .get(format!("{instance}/api/v1/comments/{video_id}"))
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<serde_json::Value>().await {
-                        if let Some(arr) = val.get("comments").and_then(|c| c.as_array()) {
-                            let comments: Vec<Comment> = arr
-                                .iter()
-                                .take(max_results as usize)
-                                .filter_map(|c| {
-                                    Some(Comment {
-                                        author_name: c
-                                            .get("author")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("Unknown")
-                                            .to_string(),
-                                        author_thumbnail: String::new(),
-                                        text_display: c
-                                            .get("content")
-                                            .and_then(|v| v.as_str())?
-                                            .to_string(),
-                                        like_count: c
-                                            .get("likeCount")
-                                            .and_then(|v| v.as_u64())
-                                            .unwrap_or(0)
-                                            as u32,
-                                        published_at: c
-                                            .get("publishedText")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or_default()
-                                            .to_string(),
-                                    })
-                                })
-                                .collect();
-                            return Ok(Page::new(comments, None));
-                        }
-                    }
-                }
+            let inv = crate::invidious::InvidiousClient::new(self.http_client.clone(), instance);
+            if let Some(comments) = inv.fetch_comments(video_id, max_results).await {
+                return Ok(Page::new(comments, None));
             }
         }
 
         // Fallback: return empty page cleanly without failing details view when no Invidious instance is configured
         Ok(Page::new(Vec::new(), None))
     }
+}
 
+impl CommentWriter for LocalPrivacyBackend {
     async fn post_comment(&self, _video_id: &str, _text: &str) -> Result<Comment> {
         Err(YoutubeError::AuthenticationRequired(
             "Posting comments on YouTube requires signing in with a Google account.".to_string(),

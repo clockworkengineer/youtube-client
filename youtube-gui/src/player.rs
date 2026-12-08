@@ -151,30 +151,6 @@ pub fn spawn_audio_worker(
                                 }
                             }
                         }
-                        PlayerCommand::PlayBytes {
-                            data,
-                            title,
-                            video_id,
-                            start_secs,
-                        } => {
-                            if let Some(sink) = &sink_opt {
-                                sink.stop();
-                            }
-                            has_active_track = false;
-                            ensure_audio_sink(&mut stream_opt, &mut sink_opt, &state);
-                            if let Some(sink) = &sink_opt {
-                                start_decoded_source(
-                                    sink,
-                                    std::io::Cursor::new(data),
-                                    "audio bytes",
-                                    title,
-                                    video_id,
-                                    start_secs,
-                                    &state,
-                                    &mut has_active_track,
-                                );
-                            }
-                        }
                         PlayerCommand::Pause => {
                             if let Some(sink) = &sink_opt {
                                 sink.pause();
@@ -232,21 +208,6 @@ pub fn spawn_audio_worker(
                                 let _ = sink.try_seek(dest);
                                 let mut s = lock_state(&state);
                                 s.player_state.position_secs = dest.as_secs_f32();
-                            }
-                        }
-                        PlayerCommand::Skip(secs) => {
-                            if let Some(sink) = &sink_opt {
-                                let cur = sink.get_pos();
-                                let new_pos = if secs >= 0 {
-                                    cur + std::time::Duration::from_secs(secs as u64)
-                                } else {
-                                    cur.saturating_sub(std::time::Duration::from_secs(
-                                        (-secs) as u64,
-                                    ))
-                                };
-                                let _ = sink.try_seek(new_pos);
-                                let mut s = lock_state(&state);
-                                s.player_state.position_secs = new_pos.as_secs_f32();
                             }
                         }
                     }

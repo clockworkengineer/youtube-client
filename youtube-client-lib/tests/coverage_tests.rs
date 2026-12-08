@@ -646,3 +646,57 @@ fn test_dry_shared_utils_and_pagination() {
     assert!(p_oob.items.is_empty());
     assert!(p_oob.next_page_token.is_none());
 }
+
+#[test]
+fn test_solid_capabilities_config_store_and_projections() {
+    // 1. BackendCapabilities (LSP)
+    let full = BackendCapabilities::full();
+    assert!(full.can_rate_videos && full.can_post_comments && full.supports_pagination);
+    let ro = BackendCapabilities::api_key_readonly();
+    assert!(!ro.can_rate_videos && !ro.can_post_comments && ro.supports_search_filters);
+    let local = BackendCapabilities::local_privacy();
+    assert!(!local.can_rate_videos && local.can_manage_subscriptions && local.can_manage_playlists);
+
+    let mock_backend = YoutubeBackend::mock(MockYoutubeClient::new());
+    assert_eq!(mock_backend.capabilities(), BackendCapabilities::full());
+
+    // 2. MemoryConfigStore & Config projections (DIP + ISP)
+    let cfg = Config {
+        client_id: Some("cid".into()),
+        downloads_dir: Some("dl".into()),
+        volume: Some(0.75),
+        theme: Some("oled".into()),
+        distraction_free_mode: Some(true),
+        ..Default::default()
+    };
+    let store = MemoryConfigStore::new(cfg.clone());
+    assert_eq!(store.load().auth_config().client_id.as_deref(), Some("cid"));
+    assert_eq!(
+        store.load().download_config().downloads_dir.as_deref(),
+        Some("dl")
+    );
+    assert!((store.load().playback_config().volume - 0.75).abs() < 1e-6);
+    assert_eq!(store.load().ui_config().theme, "oled");
+    assert!(store.load().ui_config().distraction_free_mode);
+
+    let mut updated = store.load();
+    updated.theme = Some("light".into());
+    store.save(&updated).unwrap();
+    assert_eq!(store.load().ui_config().theme, "light");
+
+    // 3. PlayerCapabilities & CustomExecutablePlayer strategy (OCP + LSP)
+    assert!(MpvPlayer::new().capabilities().supports_ipc);
+    assert!(MpvPlayer::new().capabilities().supports_edl);
+    assert!(!VlcPlayer::new().capabilities().supports_ipc);
+    assert!(VlcPlayer::new().capabilities().supports_start_time);
+    assert!(
+        CustomExecutablePlayer::new("/usr/bin/mpv")
+            .capabilities()
+            .supports_ipc
+    );
+    assert!(
+        !CustomExecutablePlayer::new("/usr/bin/unknown_player")
+            .capabilities()
+            .supports_ipc
+    );
+}

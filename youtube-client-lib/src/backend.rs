@@ -18,7 +18,8 @@ use crate::models::{
 };
 use crate::testing::MockYoutubeClient;
 use crate::traits::{
-    CommentService, MediaDownloader, PlaylistService, SubscriptionService, VideoService,
+    BackendCapabilities, CommentReader, CommentWriter, MediaDownloader, PlaylistMutator,
+    PlaylistReader, SubscriptionMutator, SubscriptionReader, VideoMutator, VideoReader,
 };
 
 /// An interchangeable backend provider that implements all YouTube domain service traits.
@@ -61,6 +62,15 @@ impl YoutubeBackend {
     /// Returns `true` if this backend is running in account-free Local Privacy Mode.
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local(_))
+    }
+
+    /// Return the runtime capabilities advertised by the active backend.
+    pub fn capabilities(&self) -> BackendCapabilities {
+        match self {
+            Self::Live(c) => c.capabilities(),
+            Self::Local(l) => l.capabilities(),
+            Self::Mock(m) => m.capabilities(),
+        }
     }
 
     /// Access the underlying [`LocalProfileStore`] if running in Local Privacy Mode.
@@ -109,17 +119,17 @@ impl YoutubeBackend {
 
     /// List subscriptions up to `max_results`.
     pub async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
-        SubscriptionService::list_subscriptions(self, max_results).await
+        SubscriptionReader::list_subscriptions(self, max_results).await
     }
 
     /// Subscribe to a channel.
     pub async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
-        SubscriptionService::subscribe_to_channel(self, channel_id).await
+        SubscriptionMutator::subscribe_to_channel(self, channel_id).await
     }
 
     /// Unsubscribe from a channel.
     pub async fn unsubscribe_from_channel(&self, subscription_id: &str) -> Result<()> {
-        SubscriptionService::unsubscribe_from_channel(self, subscription_id).await
+        SubscriptionMutator::unsubscribe_from_channel(self, subscription_id).await
     }
 
     /// List a page of channel uploads.
@@ -148,7 +158,7 @@ impl YoutubeBackend {
 
     /// List uploaded videos from a channel up to `max_results`.
     pub async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
-        VideoService::list_videos(self, channel_id, max_results).await
+        VideoReader::list_videos(self, channel_id, max_results).await
     }
 
     /// Search for videos with pagination.
@@ -192,7 +202,7 @@ impl YoutubeBackend {
 
     /// Search videos matching query up to `max_results`.
     pub async fn search_videos(&self, query: &str, max_results: u32) -> Result<Vec<Video>> {
-        VideoService::search_videos(self, query, max_results).await
+        VideoReader::search_videos(self, query, max_results).await
     }
 
     /// Search videos matching query up to `max_results` with optional filter.
@@ -202,17 +212,17 @@ impl YoutubeBackend {
         max_results: u32,
         filter: Option<&SearchFilter>,
     ) -> Result<Vec<Video>> {
-        VideoService::search_videos_with_filter(self, query, max_results, filter).await
+        VideoReader::search_videos_with_filter(self, query, max_results, filter).await
     }
 
     /// Rate a video.
     pub async fn rate_video(&self, video_id: &str, rating: impl AsRef<str>) -> Result<()> {
-        VideoService::rate_video(self, video_id, rating.as_ref()).await
+        VideoMutator::rate_video(self, video_id, rating.as_ref()).await
     }
 
     /// Fetch detailed metadata for a video.
     pub async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
-        VideoService::fetch_video_details(self, video_id).await
+        VideoReader::fetch_video_details(self, video_id).await
     }
 
     /// List a page of user playlists.
@@ -236,7 +246,7 @@ impl YoutubeBackend {
 
     /// List playlists up to `max_results`.
     pub async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
-        PlaylistService::list_playlists(self, max_results).await
+        PlaylistReader::list_playlists(self, max_results).await
     }
 
     /// List a page of playlist videos.
@@ -268,12 +278,12 @@ impl YoutubeBackend {
         playlist_id: &str,
         max_results: u32,
     ) -> Result<Vec<Video>> {
-        PlaylistService::list_playlist_videos(self, playlist_id, max_results).await
+        PlaylistReader::list_playlist_videos(self, playlist_id, max_results).await
     }
 
     /// Add video to a playlist.
     pub async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
-        PlaylistService::add_to_playlist(self, playlist_id, video_id).await
+        PlaylistMutator::add_to_playlist(self, playlist_id, video_id).await
     }
 
     /// Create a new playlist.
@@ -282,17 +292,17 @@ impl YoutubeBackend {
         title: &str,
         description: Option<&str>,
     ) -> Result<Playlist> {
-        PlaylistService::create_playlist(self, title, description).await
+        PlaylistMutator::create_playlist(self, title, description).await
     }
 
     /// Delete a playlist by ID.
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
-        PlaylistService::delete_playlist(self, playlist_id).await
+        PlaylistMutator::delete_playlist(self, playlist_id).await
     }
 
     /// Remove a video from a playlist using its playlist item ID.
     pub async fn remove_from_playlist(&self, playlist_item_id: &str) -> Result<()> {
-        PlaylistService::remove_from_playlist(self, playlist_item_id).await
+        PlaylistMutator::remove_from_playlist(self, playlist_item_id).await
     }
 
     /// Update playlist title and/or description.
@@ -302,12 +312,12 @@ impl YoutubeBackend {
         title: &str,
         description: Option<&str>,
     ) -> Result<Playlist> {
-        PlaylistService::update_playlist(self, playlist_id, title, description).await
+        PlaylistMutator::update_playlist(self, playlist_id, title, description).await
     }
 
     /// Fetch comments for a video.
     pub async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
-        CommentService::fetch_comments(self, video_id).await
+        CommentReader::fetch_comments(self, video_id).await
     }
 
     /// Fetch comments for a video with pagination.
@@ -317,12 +327,12 @@ impl YoutubeBackend {
         max_results: u32,
         page_token: Option<&str>,
     ) -> Result<Page<Comment>> {
-        CommentService::fetch_comments_page(self, video_id, max_results, page_token).await
+        CommentReader::fetch_comments_page(self, video_id, max_results, page_token).await
     }
 
     /// Post a comment to a video.
     pub async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment> {
-        CommentService::post_comment(self, video_id, text).await
+        CommentWriter::post_comment(self, video_id, text).await
     }
 
     /// Fetch channel profile and subscriber statistics.
@@ -336,7 +346,7 @@ impl YoutubeBackend {
 
     /// Fetch comprehensive video details for multiple videos in batches of up to 50.
     pub async fn get_videos_batch(&self, video_ids: &[&str]) -> Result<Vec<VideoDetails>> {
-        VideoService::get_videos_batch(self, video_ids).await
+        VideoReader::get_videos_batch(self, video_ids).await
     }
 
     /// Download media with options and progress callback.
@@ -443,7 +453,7 @@ impl MediaDownloader for YoutubeBackend {
     }
 }
 
-impl VideoService for YoutubeBackend {
+impl VideoReader for YoutubeBackend {
     async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
         match self {
             Self::Live(c) => c.list_videos(channel_id, max_results).await,
@@ -482,14 +492,6 @@ impl VideoService for YoutubeBackend {
         }
     }
 
-    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
-        match self {
-            Self::Live(c) => c.rate_video(video_id, rating).await,
-            Self::Local(l) => l.rate_video(video_id, rating).await,
-            Self::Mock(m) => m.rate_video(video_id, rating).await,
-        }
-    }
-
     async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
         match self {
             Self::Live(c) => c.fetch_video_details(video_id).await,
@@ -507,7 +509,17 @@ impl VideoService for YoutubeBackend {
     }
 }
 
-impl SubscriptionService for YoutubeBackend {
+impl VideoMutator for YoutubeBackend {
+    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
+        match self {
+            Self::Live(c) => c.rate_video(video_id, rating).await,
+            Self::Local(l) => l.rate_video(video_id, rating).await,
+            Self::Mock(m) => m.rate_video(video_id, rating).await,
+        }
+    }
+}
+
+impl SubscriptionReader for YoutubeBackend {
     async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
         match self {
             Self::Live(c) => c.list_subscriptions(max_results).await,
@@ -515,7 +527,9 @@ impl SubscriptionService for YoutubeBackend {
             Self::Mock(m) => m.list_subscriptions(max_results).await,
         }
     }
+}
 
+impl SubscriptionMutator for YoutubeBackend {
     async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.subscribe_to_channel(channel_id).await,
@@ -533,7 +547,7 @@ impl SubscriptionService for YoutubeBackend {
     }
 }
 
-impl PlaylistService for YoutubeBackend {
+impl PlaylistReader for YoutubeBackend {
     async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
         match self {
             Self::Live(c) => c.list_playlists(max_results).await,
@@ -553,7 +567,9 @@ impl PlaylistService for YoutubeBackend {
             Self::Mock(m) => m.list_playlist_videos(playlist_id, max_results).await,
         }
     }
+}
 
+impl PlaylistMutator for YoutubeBackend {
     async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.add_to_playlist(playlist_id, video_id).await,
@@ -600,7 +616,7 @@ impl PlaylistService for YoutubeBackend {
     }
 }
 
-impl CommentService for YoutubeBackend {
+impl CommentReader for YoutubeBackend {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         match self {
             Self::Live(c) => c.fetch_comments(video_id).await,
@@ -630,7 +646,9 @@ impl CommentService for YoutubeBackend {
             }
         }
     }
+}
 
+impl CommentWriter for YoutubeBackend {
     async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment> {
         match self {
             Self::Live(c) => c.post_comment(video_id, text).await,

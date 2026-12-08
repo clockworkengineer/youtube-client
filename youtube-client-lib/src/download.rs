@@ -876,6 +876,39 @@ where
     ))
 }
 
+/// Concrete `yt-dlp` adapter implementing [`crate::traits::MediaDownloader`] (DIP).
+#[derive(Clone, Debug, Default)]
+pub struct YtDlpDownloader {
+    options: DownloadOptions,
+}
+
+impl YtDlpDownloader {
+    /// Create a downloader with default options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Create a downloader configured with specific [`DownloadOptions`].
+    pub fn with_options(options: DownloadOptions) -> Self {
+        Self { options }
+    }
+}
+
+impl crate::traits::MediaDownloader for YtDlpDownloader {
+    async fn download_media(
+        &self,
+        video_id: &str,
+        output_path: &Path,
+        progress_cb: Box<dyn Fn(&str) + Send + Sync>,
+    ) -> Result<()> {
+        let cb = std::sync::Arc::new(progress_cb);
+        download_video_with_options(video_id, output_path, &self.options, move |prog| {
+            cb(&prog.raw_message);
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -419,7 +419,15 @@ impl SubscriptionFormatRegistry {
             }
         }
 
-        Err("Unrecognized subscription format. Supported formats: OPML XML, Google Takeout CSV, NewPipe JSON, FreeTube DB/JSON.".to_string())
+        let supported = self
+            .formats
+            .iter()
+            .map(|f| f.display_name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(format!(
+            "Unrecognized subscription format. Supported formats: {supported}."
+        ))
     }
 
     /// Import subscriptions directly from a file path using auto-detection.

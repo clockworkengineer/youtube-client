@@ -13,6 +13,7 @@ pub fn handle_settings_action(action: &PendingAction, state: &Arc<Mutex<AppState
 
             let mut s_lock = lock_state(state);
             s_lock.active_theme = update.theme.clone();
+            s_lock.distraction_free_mode = update.distraction_free_mode;
             if let Some(ref d) = update.downloads_dir {
                 s_lock.downloads_dir = PathBuf::from(d);
             }

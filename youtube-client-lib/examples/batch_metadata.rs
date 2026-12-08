@@ -11,7 +11,7 @@
 //! ```
 
 use std::sync::Arc;
-use youtube_client_lib::{MetadataCache, MockYoutubeClient, QuotaTracker, VideoService};
+use youtube_client_lib::{MetadataCache, MockYoutubeClient, QuotaTracker, VideoReader};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

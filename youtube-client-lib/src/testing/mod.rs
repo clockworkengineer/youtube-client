@@ -9,7 +9,8 @@ use crate::models::{
     ChannelDetails, Comment, Playlist, SearchFilter, Subscription, Video, VideoDetails,
 };
 use crate::traits::{
-    CommentService, MediaDownloader, PlaylistService, SubscriptionService, VideoService,
+    BackendCapabilities, CommentReader, CommentWriter, MediaDownloader, PlaylistMutator,
+    PlaylistReader, SubscriptionMutator, SubscriptionReader, VideoMutator, VideoReader,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,14 +46,20 @@ impl MockYoutubeClient {
             view_count: 1_000_000,
         })
     }
+    /// Return the full capabilities advertised by the in-memory mock.
+    pub const fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities::full()
+    }
 }
 
-impl SubscriptionService for MockYoutubeClient {
+impl SubscriptionReader for MockYoutubeClient {
     async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
         let subs = self.subscriptions.lock().unwrap();
         Ok(subs.iter().take(max_results as usize).cloned().collect())
     }
+}
 
+impl SubscriptionMutator for MockYoutubeClient {
     async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
         let mut subs = self.subscriptions.lock().unwrap();
         subs.push(Subscription {
@@ -72,7 +79,7 @@ impl SubscriptionService for MockYoutubeClient {
     }
 }
 
-impl VideoService for MockYoutubeClient {
+impl VideoReader for MockYoutubeClient {
     async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
         let map = self.videos_by_channel.lock().unwrap();
         let list = map.get(channel_id).cloned().unwrap_or_default();
@@ -100,12 +107,6 @@ impl VideoService for MockYoutubeClient {
             }
         }
         Ok(results.into_iter().take(max_results as usize).collect())
-    }
-
-    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
-        let mut ratings = self.video_ratings.lock().unwrap();
-        ratings.insert(video_id.to_string(), rating.to_string());
-        Ok(())
     }
 
     async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
@@ -136,7 +137,15 @@ impl VideoService for MockYoutubeClient {
     }
 }
 
-impl PlaylistService for MockYoutubeClient {
+impl VideoMutator for MockYoutubeClient {
+    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
+        let mut ratings = self.video_ratings.lock().unwrap();
+        ratings.insert(video_id.to_string(), rating.to_string());
+        Ok(())
+    }
+}
+
+impl PlaylistReader for MockYoutubeClient {
     async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
         let pls = self.playlists.lock().unwrap();
         Ok(pls.iter().take(max_results as usize).cloned().collect())
@@ -151,7 +160,9 @@ impl PlaylistService for MockYoutubeClient {
         let list = map.get(playlist_id).cloned().unwrap_or_default();
         Ok(list.into_iter().take(max_results as usize).collect())
     }
+}
 
+impl PlaylistMutator for MockYoutubeClient {
     async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
         let mut map = self.playlist_items.lock().unwrap();
         let list = map.entry(playlist_id.to_string()).or_default();
@@ -213,7 +224,7 @@ impl PlaylistService for MockYoutubeClient {
     }
 }
 
-impl CommentService for MockYoutubeClient {
+impl CommentReader for MockYoutubeClient {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         let map = self.comments_by_video.lock().unwrap();
         Ok(map.get(video_id).cloned().unwrap_or_default())
@@ -229,7 +240,9 @@ impl CommentService for MockYoutubeClient {
         let all = map.get(video_id).cloned().unwrap_or_default();
         Ok(crate::models::paginate_slice(&all, max_results, page_token))
     }
+}
 
+impl CommentWriter for MockYoutubeClient {
     async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment> {
         let mut map = self.comments_by_video.lock().unwrap();
         let list = map.entry(video_id.to_string()).or_default();

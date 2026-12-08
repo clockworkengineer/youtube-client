@@ -18,7 +18,8 @@ use crate::models::{
 use crate::quota::QuotaTracker;
 use crate::retry::retry_api_call;
 use crate::traits::{
-    CommentService, MediaDownloader, PlaylistService, SubscriptionService, VideoService,
+    BackendCapabilities, CommentReader, CommentWriter, MediaDownloader, PlaylistMutator,
+    PlaylistReader, SubscriptionMutator, SubscriptionReader, VideoMutator, VideoReader,
 };
 
 /// Default scopes requested for full YouTube read/write client features.
@@ -1356,10 +1357,24 @@ impl YoutubeClient {
     }
 }
 
-impl SubscriptionService for YoutubeClient {
+impl YoutubeClient {
+    /// Return the runtime capabilities supported by this client instance.
+    pub fn capabilities(&self) -> BackendCapabilities {
+        if self.is_api_key_only() {
+            BackendCapabilities::api_key_readonly()
+        } else {
+            BackendCapabilities::full()
+        }
+    }
+}
+
+impl SubscriptionReader for YoutubeClient {
     async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
         self.list_subscriptions(max_results).await
     }
+}
+
+impl SubscriptionMutator for YoutubeClient {
     async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
         self.subscribe_to_channel(channel_id).await
     }
@@ -1368,7 +1383,7 @@ impl SubscriptionService for YoutubeClient {
     }
 }
 
-impl VideoService for YoutubeClient {
+impl VideoReader for YoutubeClient {
     async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
         self.list_videos(channel_id, max_results).await
     }
@@ -1384,9 +1399,6 @@ impl VideoService for YoutubeClient {
         self.search_videos_with_filter(query, max_results, filter)
             .await
     }
-    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
-        self.rate_video(video_id, rating).await
-    }
     async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
         self.fetch_video_details(video_id).await
     }
@@ -1395,7 +1407,13 @@ impl VideoService for YoutubeClient {
     }
 }
 
-impl PlaylistService for YoutubeClient {
+impl VideoMutator for YoutubeClient {
+    async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
+        self.rate_video(video_id, rating).await
+    }
+}
+
+impl PlaylistReader for YoutubeClient {
     async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
         self.list_playlists(max_results).await
     }
@@ -1406,6 +1424,9 @@ impl PlaylistService for YoutubeClient {
     ) -> Result<Vec<Video>> {
         self.list_playlist_videos(playlist_id, max_results).await
     }
+}
+
+impl PlaylistMutator for YoutubeClient {
     async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
         self.add_to_playlist(playlist_id, video_id).await
     }
@@ -1428,7 +1449,7 @@ impl PlaylistService for YoutubeClient {
     }
 }
 
-impl CommentService for YoutubeClient {
+impl CommentReader for YoutubeClient {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         self.fetch_comments(video_id).await
     }
@@ -1441,6 +1462,9 @@ impl CommentService for YoutubeClient {
         self.fetch_comments_page(video_id, max_results, page_token)
             .await
     }
+}
+
+impl CommentWriter for YoutubeClient {
     async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment> {
         self.post_comment(video_id, text).await
     }

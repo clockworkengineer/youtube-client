@@ -1,0 +1,213 @@
+//! Bottom audio/MPV playback transport dock renderer (SRP + LSP).
+//!
+//! Delegates all transport operations to [`PlaybackController`] without branching on
+//! internal Rodio vs. external MPV playback.
+
+use eframe::egui;
+
+use crate::constants::PLAYBACK_SPEEDS;
+use crate::playback_controller::PlaybackController;
+use crate::types::PendingAction;
+
+/// Narrow read-only snapshot needed to render the bottom playback dock (ISP).
+pub struct PlayerDockParams<'a> {
+    pub title: &'a str,
+    pub playing: bool,
+    pub buffering: bool,
+    pub is_external_mpv: bool,
+    pub pos: f32,
+    pub dur: f32,
+    pub speed: f32,
+    pub queue_len: usize,
+    pub has_prev_queue: bool,
+    pub repeat_mode: youtube_client_lib::RepeatMode,
+    pub show_queue_drawer: bool,
+}
+
+/// Render the bottom playback transport dock using an injected [`PlaybackController`].
+pub fn render_player_dock(
+    ctx: &egui::Context,
+    params: &PlayerDockParams<'_>,
+    volume: &mut f32,
+    muted: &mut bool,
+    controller: &dyn PlaybackController,
+) -> Option<PendingAction> {
+    let mut action = None;
+
+    egui::TopBottomPanel::bottom("audio_player").show(ctx, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if params.buffering {
+                ui.spinner();
+                ui.label(egui::RichText::new("⏳ Audio:").strong());
+            } else if params.is_external_mpv {
+                ui.label(
+                    egui::RichText::new("🎬 MPV:")
+                        .strong()
+                        .color(egui::Color32::from_rgb(130, 200, 255)),
+                );
+            } else if !params.title.is_empty() {
+                ui.label(egui::RichText::new("🎵 Audio:").strong());
+            } else {
+                ui.label(egui::RichText::new("📋 Queue Ready:").strong());
+            }
+            if !params.title.is_empty() {
+                ui.label(params.title);
+            }
+
+            ui.add_space(10.0);
+
+            if ui
+                .add_enabled(params.has_prev_queue, egui::Button::new("⏮"))
+                .on_hover_text("Previous item in queue history")
+                .clicked()
+            {
+                action = Some(PendingAction::PlayPrevInQueue);
+            }
+
+            if ui
+                .add_enabled(
+                    !params.buffering && !params.title.is_empty(),
+                    egui::Button::new("⏪ 10s"),
+                )
+                .on_hover_text("Rewind 10 seconds")
+                .clicked()
+            {
+                controller.seek_relative(-10.0);
+            }
+
+            if params.playing {
+                if ui
+                    .button("⏸ Pause")
+                    .on_hover_text("Pause playback (Space)")
+                    .clicked()
+                {
+                    controller.toggle_pause(ctx);
+                }
+            } else if ui
+                .add_enabled(
+                    !params.buffering && !params.title.is_empty(),
+                    egui::Button::new("▶ Resume"),
+                )
+                .on_hover_text("Resume playback (Space)")
+                .clicked()
+            {
+                controller.toggle_pause(ctx);
+            }
+
+            if ui
+                .add_enabled(
+                    !params.buffering && !params.title.is_empty(),
+                    egui::Button::new("⏩ 10s"),
+                )
+                .on_hover_text("Fast-forward 10 seconds")
+                .clicked()
+            {
+                controller.seek_relative(10.0);
+            }
+
+            if ui
+                .add_enabled(
+                    params.queue_len > 0
+                        || params.repeat_mode != youtube_client_lib::RepeatMode::Off,
+                    egui::Button::new("⏭"),
+                )
+                .on_hover_text("Play next item in queue")
+                .clicked()
+            {
+                action = Some(PendingAction::PlayNextInQueue);
+            }
+
+            if !params.title.is_empty()
+                && ui
+                    .button("⏹ Stop")
+                    .on_hover_text("Stop playback or close MPV")
+                    .clicked()
+            {
+                controller.stop();
+            }
+
+            ui.add_space(8.0);
+
+            egui::ComboBox::from_id_source("playback_speed_cb")
+                .selected_text(format!("{:.2}x", params.speed))
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for &spd in PLAYBACK_SPEEDS {
+                        if ui
+                            .selectable_label(
+                                (params.speed - spd).abs() < 0.01,
+                                format!("{spd:.2}x"),
+                            )
+                            .clicked()
+                        {
+                            controller.set_speed(spd);
+                        }
+                    }
+                });
+
+            if ui
+                .button(params.repeat_mode.label())
+                .on_hover_text("Cycle queue repeat mode (Off / All / One)")
+                .clicked()
+            {
+                action = Some(PendingAction::CycleRepeatMode);
+            }
+
+            if ui
+                .selectable_label(
+                    params.show_queue_drawer,
+                    format!("📋 Queue ({})", params.queue_len),
+                )
+                .on_hover_text("Toggle Up Next queue panel")
+                .clicked()
+            {
+                action = Some(PendingAction::ToggleQueueDrawer);
+            }
+
+            if !params.title.is_empty() {
+                ui.add_space(10.0);
+
+                let time_label = if params.dur > 0.0 {
+                    format!(
+                        "{} / {}",
+                        youtube_client_lib::utils::format_time_mmss(params.pos),
+                        youtube_client_lib::utils::format_time_mmss(params.dur)
+                    )
+                } else {
+                    youtube_client_lib::utils::format_time_mmss(params.pos)
+                };
+                ui.label(egui::RichText::new(time_label).monospace());
+
+                if params.dur > 0.0 {
+                    let mut seek_pos = params.pos.clamp(0.0, params.dur);
+                    let slider = ui
+                        .add(egui::Slider::new(&mut seek_pos, 0.0..=params.dur).show_value(false));
+                    if slider.drag_released() || (slider.changed() && !slider.dragged()) {
+                        controller.seek_absolute(seek_pos as f64);
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label("🔊");
+                let mut vol = *volume;
+                if ui
+                    .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
+                    .on_hover_text(format!("Volume: {:.0}%", vol * 100.0))
+                    .changed()
+                {
+                    *volume = vol;
+                    *muted = false;
+                    controller.set_volume(vol);
+                }
+                let mute_text = if *muted { "🔇 Unmute" } else { "🔈 Mute" };
+                if ui.button(mute_text).clicked() {
+                    *muted = !*muted;
+                    let target_vol = if *muted { 0.0 } else { *volume };
+                    controller.set_volume(target_vol);
+                }
+            }
+        });
+    });
+
+    action
+}

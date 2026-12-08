@@ -81,16 +81,9 @@ impl Default for PlayerState {
     }
 }
 
-#[allow(dead_code)]
 pub enum PlayerCommand {
     Play {
         path: PathBuf,
-        title: String,
-        video_id: Option<String>,
-        start_secs: Option<f32>,
-    },
-    PlayBytes {
-        data: Vec<u8>,
         title: String,
         video_id: Option<String>,
         start_secs: Option<f32>,
@@ -101,7 +94,6 @@ pub enum PlayerCommand {
     SetVolume(f32),
     SetSpeed(f32),
     Seek(std::time::Duration),
-    Skip(i32),
 }
 
 pub struct AppState {
@@ -140,6 +132,7 @@ pub struct AppState {
     pub show_queue_drawer: bool,
     pub pending_auto_action: Option<PendingAction>,
     pub active_theme: String,
+    pub distraction_free_mode: bool,
     pub dep_health: youtube_client_lib::utils::DependencyHealth,
 }
 
@@ -259,6 +252,7 @@ impl AppState {
 pub struct SettingsUpdate {
     pub player_path: Option<String>,
     pub downloads_dir: Option<String>,
+    pub cookies_file: Option<String>,
     pub cookies_from_browser: Option<String>,
     pub preferred_resolution: Option<String>,
     pub preferred_audio_bitrate: Option<String>,
@@ -284,6 +278,7 @@ impl SettingsUpdate {
             || config.invidious_instance != self.invidious_instance;
         config.player_path = self.player_path.clone();
         config.downloads_dir = self.downloads_dir.clone();
+        config.cookies_file = self.cookies_file.clone();
         config.cookies_from_browser = self.cookies_from_browser.clone();
         config.preferred_resolution = self.preferred_resolution.clone();
         config.preferred_audio_bitrate = self.preferred_audio_bitrate.clone();

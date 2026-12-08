@@ -135,6 +135,71 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Feature capability flags advertised by a [`MediaPlayer`] (Liskov Substitution Principle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayerCapabilities {
+    pub supports_edl: bool,
+    pub supports_ipc: bool,
+    pub supports_cookies: bool,
+    pub supports_start_time: bool,
+    pub supports_title: bool,
+}
+
+/// Extensible strategy for translating [`PlayOptions`] into CLI arguments for a custom player (OCP).
+pub trait PlayerArgStrategy: Send + Sync {
+    fn matches(&self, executable_lower: &str) -> bool;
+    fn apply_args(&self, cmd: &mut Command, target: &OsStr, opts: &PlayOptions);
+    fn capabilities(&self) -> PlayerCapabilities;
+}
+
+/// Argument strategy for MPV-compatible executables.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MpvArgStrategy;
+
+impl PlayerArgStrategy for MpvArgStrategy {
+    fn matches(&self, executable_lower: &str) -> bool {
+        executable_lower.contains("mpv")
+    }
+
+    fn apply_args(&self, cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
+        apply_mpv_args(cmd, target, opts);
+    }
+
+    fn capabilities(&self) -> PlayerCapabilities {
+        PlayerCapabilities {
+            supports_edl: true,
+            supports_ipc: true,
+            supports_cookies: true,
+            supports_start_time: true,
+            supports_title: true,
+        }
+    }
+}
+
+/// Argument strategy for VLC-compatible executables.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VlcArgStrategy;
+
+impl PlayerArgStrategy for VlcArgStrategy {
+    fn matches(&self, executable_lower: &str) -> bool {
+        executable_lower.contains("vlc")
+    }
+
+    fn apply_args(&self, cmd: &mut Command, _target: &OsStr, opts: &PlayOptions) {
+        apply_vlc_args(cmd, opts);
+    }
+
+    fn capabilities(&self) -> PlayerCapabilities {
+        PlayerCapabilities {
+            supports_edl: false,
+            supports_ipc: false,
+            supports_cookies: false,
+            supports_start_time: true,
+            supports_title: true,
+        }
+    }
+}
+
 /// Trait defining an external media player integration (Open/Closed Principle).
 pub trait MediaPlayer: Send + Sync {
     /// Unique machine identifier for the player (e.g. `"mpv"`, `"vlc"`).
@@ -145,6 +210,11 @@ pub trait MediaPlayer: Send + Sync {
 
     /// Returns `true` if the player binary is detected and runnable on the current machine.
     fn is_available(&self) -> bool;
+
+    /// Advertise which [`PlayOptions`] features this player honors.
+    fn capabilities(&self) -> PlayerCapabilities {
+        PlayerCapabilities::default()
+    }
 
     /// Launch playback for a media target (URL or file path) using the given options.
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String>;
@@ -229,6 +299,10 @@ impl MediaPlayer for MpvPlayer {
         self.executable.is_some()
     }
 
+    fn capabilities(&self) -> PlayerCapabilities {
+        MpvArgStrategy.capabilities()
+    }
+
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String> {
         let exe = self
             .executable
@@ -296,6 +370,10 @@ impl MediaPlayer for VlcPlayer {
         self.executable.is_some()
     }
 
+    fn capabilities(&self) -> PlayerCapabilities {
+        VlcArgStrategy.capabilities()
+    }
+
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String> {
         let exe = self
             .executable
@@ -348,6 +426,13 @@ impl MediaPlayer for IinaPlayer {
         self.executable.is_some()
     }
 
+    fn capabilities(&self) -> PlayerCapabilities {
+        PlayerCapabilities {
+            supports_start_time: true,
+            ..PlayerCapabilities::default()
+        }
+    }
+
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String> {
         let exe = self
             .executable
@@ -371,17 +456,39 @@ impl MediaPlayer for IinaPlayer {
     }
 }
 
-/// Custom user-specified executable or script player.
-#[derive(Clone, Debug)]
+/// Custom user-specified executable or script player with pluggable argument strategies (OCP).
+#[derive(Clone)]
 pub struct CustomExecutablePlayer {
     executable: String,
+    strategies: Vec<Arc<dyn PlayerArgStrategy>>,
+}
+
+impl std::fmt::Debug for CustomExecutablePlayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomExecutablePlayer")
+            .field("executable", &self.executable)
+            .field("strategies_count", &self.strategies.len())
+            .finish()
+    }
 }
 
 impl CustomExecutablePlayer {
     pub fn new(executable: impl Into<String>) -> Self {
         Self {
             executable: executable.into(),
+            strategies: vec![Arc::new(MpvArgStrategy), Arc::new(VlcArgStrategy)],
         }
+    }
+
+    /// Register an additional [`PlayerArgStrategy`] without modifying `CustomExecutablePlayer`.
+    pub fn with_strategy(mut self, strategy: Arc<dyn PlayerArgStrategy>) -> Self {
+        self.strategies.push(strategy);
+        self
+    }
+
+    fn matched_strategy(&self) -> Option<&Arc<dyn PlayerArgStrategy>> {
+        let lower = self.executable.to_lowercase();
+        self.strategies.iter().find(|s| s.matches(&lower))
     }
 }
 
@@ -400,14 +507,17 @@ impl MediaPlayer for CustomExecutablePlayer {
                 || find_executable(&self.executable).is_some())
     }
 
+    fn capabilities(&self) -> PlayerCapabilities {
+        self.matched_strategy()
+            .map(|s| s.capabilities())
+            .unwrap_or_default()
+    }
+
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String> {
         let mut cmd = Command::new(&self.executable);
 
-        let lower = self.executable.to_lowercase();
-        if lower.contains("mpv") {
-            apply_mpv_args(&mut cmd, target, opts);
-        } else if lower.contains("vlc") {
-            apply_vlc_args(&mut cmd, opts);
+        if let Some(strategy) = self.matched_strategy() {
+            strategy.apply_args(&mut cmd, target, opts);
         }
 
         configure_process_logging(&mut cmd, opts.log_file.as_deref());

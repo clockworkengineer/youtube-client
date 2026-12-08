@@ -69,7 +69,7 @@ pub fn render_details_view(
     });
     ui.add_space(12.0);
 
-    let (download_status, playback_progress, sponsor_segments, dearrow_title) = {
+    let (download_status, playback_progress, sponsor_segments, dearrow_title, distraction_free) = {
         let s_lock = lock_state(state);
         (
             s_lock
@@ -84,11 +84,9 @@ pub fn render_details_view(
                 .cloned()
                 .unwrap_or_default(),
             s_lock.dearrow_titles.get(&video.id).cloned(),
+            s_lock.distraction_free_mode,
         )
     };
-    let distraction_free = youtube_client_lib::load_config()
-        .distraction_free_mode
-        .unwrap_or(false);
 
     ui.horizontal(|ui| {
         let texture =

@@ -526,24 +526,8 @@ pub fn handle_playback_action(
             true
         }
         PendingAction::SetPlaybackSpeed { speed } => {
-            let clamped = speed.clamp(0.25, 3.0);
-            let mpv_pipe = {
-                let mut s = lock_state(state);
-                s.player_state.playback_speed = clamped;
-                if s.player_state.is_external_mpv {
-                    s.player_state.mpv_pipe_path.clone()
-                } else {
-                    None
-                }
-            };
-            if let Some(pipe) = mpv_pipe {
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    let _ = ipc.set_speed(clamped as f64);
-                });
-            } else {
-                let _ = audio_tx.send(PlayerCommand::SetSpeed(clamped));
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).set_speed(*speed);
             true
         }
         PendingAction::CycleRepeatMode => {
@@ -553,73 +537,28 @@ pub fn handle_playback_action(
             true
         }
         PendingAction::MpvTogglePause => {
-            let pipe_opt = lock_state(state).player_state.mpv_pipe_path.clone();
-            if let Some(pipe) = pipe_opt {
-                let state_clone = state.clone();
-                let ctx_clone = ctx.clone();
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    if ipc.toggle_pause().is_ok() {
-                        if let Ok(Some(paused)) = ipc.get_pause() {
-                            let mut s = lock_state(&state_clone);
-                            s.player_state.playing = !paused;
-                            ctx_clone.request_repaint();
-                        }
-                    }
-                });
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).toggle_pause(ctx);
             true
         }
         PendingAction::MpvSeekRelative { secs } => {
-            let pipe_opt = lock_state(state).player_state.mpv_pipe_path.clone();
-            let delta = *secs;
-            if let Some(pipe) = pipe_opt {
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    let _ = ipc.seek_relative(delta);
-                });
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).seek_relative(*secs);
             true
         }
         PendingAction::MpvSeekAbsolute { secs } => {
-            let pipe_opt = lock_state(state).player_state.mpv_pipe_path.clone();
-            let pos = *secs;
-            if let Some(pipe) = pipe_opt {
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    let _ = ipc.seek_absolute(pos);
-                });
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).seek_absolute(*secs);
             true
         }
         PendingAction::MpvSetVolume { volume } => {
-            let pipe_opt = lock_state(state).player_state.mpv_pipe_path.clone();
-            let vol_pct = (*volume as f64 * 100.0).clamp(0.0, 100.0);
-            if let Some(pipe) = pipe_opt {
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    let _ = ipc.set_volume(vol_pct);
-                });
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).set_volume(*volume);
             true
         }
         PendingAction::MpvQuit => {
-            let pipe_opt = {
-                let mut s = lock_state(state);
-                s.player_state.is_external_mpv = false;
-                s.player_state.playing = false;
-                s.player_state.current_title.clear();
-                s.player_state.current_video_id = None;
-                s.player_state.position_secs = 0.0;
-                s.player_state.duration_secs = 0.0;
-                s.player_state.mpv_pipe_path.take()
-            };
-            if let Some(pipe) = pipe_opt {
-                tokio::spawn(async move {
-                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe);
-                    let _ = ipc.quit();
-                });
-            }
+            use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+            HybridPlaybackController::new(state.clone(), audio_tx.clone()).stop();
             true
         }
         _ => false,

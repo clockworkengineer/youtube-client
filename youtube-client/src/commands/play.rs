@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use youtube_client_lib::YoutubeClient;
+use youtube_client_lib::{PlayOptions, PlayerRegistry, YoutubeClient};
 
 pub async fn execute_play(file: PathBuf, system: bool) -> anyhow::Result<()> {
     if !file.exists() {
@@ -7,15 +7,16 @@ pub async fn execute_play(file: PathBuf, system: bool) -> anyhow::Result<()> {
     }
 
     if system {
-        println!("Attempting to open {file:?} in system media player...");
-        match open::that(&file) {
-            Ok(_) => {
+        println!("Attempting to open {file:?} in external media player...");
+        let registry = PlayerRegistry::with_defaults();
+        match registry.launch(file.as_os_str(), &PlayOptions::default()) {
+            Ok(()) => {
                 println!("Media launched in external player.");
                 return Ok(());
             }
             Err(e) => {
                 eprintln!(
-                    "Warning: Failed to launch system player ({e:?}). Falling back to local audio playback..."
+                    "Warning: Failed to launch external player ({e}). Falling back to local audio playback..."
                 );
             }
         }

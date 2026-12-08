@@ -37,7 +37,7 @@ use youtube_client_lib::Video;
 use youtube_client_lib::utils::DownloadStatus;
 
 use crate::actions::fetch_thumbnail;
-use crate::types::{AppState, PendingAction, PlayerCommand, Thumbnail};
+use crate::types::{AppState, PendingAction, PlayerCommand, Thumbnail, lock_state};
 
 /// Render a contextual `(?)` help badge that displays a plain-language tooltip on hover (Heuristic 10).
 pub fn help_badge(ui: &mut egui::Ui, tooltip: &str) {
@@ -201,7 +201,7 @@ pub fn draw_video_card_in_playlist(
         let texture =
             get_or_fetch_thumbnail(state, http_client, ctx, &video.id, &video.thumbnail_url);
         let (download_status, is_playing, is_buffering_this, playback_progress) = {
-            let s_lock = state.lock().unwrap();
+            let s_lock = lock_state(state);
             let is_this_video =
                 s_lock.player_state.current_video_id.as_deref() == Some(video.id.as_str())
                     || s_lock.player_state.current_title == video.title;
@@ -354,6 +354,16 @@ pub fn draw_video_card_in_playlist(
                             video_id: video.id.clone(),
                         };
                     }
+                    if ui
+                        .button("➕ Queue")
+                        .on_hover_text("Add video to Up Next playback queue")
+                        .clicked()
+                    {
+                        *action = PendingAction::EnqueueVideo {
+                            item: youtube_client_lib::QueueItem::from_video(video, false),
+                            play_next: false,
+                        };
+                    }
                     match &download_status {
                         DownloadStatus::NotStarted => {
                             if ui
@@ -410,11 +420,20 @@ pub fn draw_video_card_in_playlist(
                                 if let Some(fraction) = parse_progress_percentage(progress) {
                                     ui.add(
                                         egui::ProgressBar::new(fraction)
-                                            .show_percentage()
-                                            .desired_width(100.0),
+                                            .text(progress)
+                                            .desired_width(150.0),
                                     );
                                 } else {
                                     ui.label(progress);
+                                }
+                                if ui
+                                    .small_button("✖")
+                                    .on_hover_text("Cancel this download")
+                                    .clicked()
+                                {
+                                    *action = PendingAction::CancelDownload {
+                                        video_id: video.id.clone(),
+                                    };
                                 }
                             });
                         }
@@ -603,7 +622,7 @@ pub fn get_or_fetch_thumbnail(
 ) -> Option<egui::TextureHandle> {
     let mut start_fetch = false;
     let texture = {
-        let mut s = state.lock().unwrap();
+        let mut s = lock_state(state);
         if !s.thumbnails.contains_key(id) {
             s.insert_thumbnail(
                 id.to_string(),

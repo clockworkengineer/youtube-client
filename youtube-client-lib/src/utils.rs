@@ -55,6 +55,68 @@ pub fn sanitize_identifier(id: &str) -> String {
     }
 }
 
+/// Extract a YouTube video ID from a URL (`youtube.com/watch?v=...`, `youtu.be/...`,
+/// `youtube.com/shorts/...`, `youtube.com/embed/...`, `youtube-client://...`) or raw 11-char ID.
+pub fn extract_video_id_from_url(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Direct 11-char video ID (no slashes, spaces, or dots)
+    if trimmed.len() == 11
+        && !trimmed.contains('/')
+        && !trimmed.contains('.')
+        && is_valid_video_id(trimmed)
+    {
+        return Some(trimmed.to_string());
+    }
+
+    // Query parameter `?v=` or `&v=`
+    for marker in ["?v=", "&v="] {
+        if let Some(pos) = trimmed.find(marker) {
+            let after = &trimmed[pos + marker.len()..];
+            let id = after.split(['&', '#', '/', '?']).next().unwrap_or("");
+            if id.len() == 11 && is_valid_video_id(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+
+    // Short / path-based URLs: youtu.be/<id>, /shorts/<id>, /embed/<id>, /live/<id>
+    for marker in ["youtu.be/", "/shorts/", "/embed/", "/live/"] {
+        if let Some(pos) = trimmed.find(marker) {
+            let after = &trimmed[pos + marker.len()..];
+            let id = after.split(['?', '&', '#', '/']).next().unwrap_or("");
+            if id.len() == 11 && is_valid_video_id(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Summary of detected external media helper tools on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DependencyHealth {
+    pub yt_dlp: Option<PathBuf>,
+    pub ffmpeg: Option<PathBuf>,
+    pub mpv: Option<PathBuf>,
+    pub vlc: Option<PathBuf>,
+}
+
+/// Probe `PATH` for external media tools (`yt-dlp`, `ffmpeg`, `mpv`, `vlc`).
+pub fn check_dependency_health() -> DependencyHealth {
+    use crate::player::find_executable;
+    DependencyHealth {
+        yt_dlp: find_executable("yt-dlp"),
+        ffmpeg: find_executable("ffmpeg"),
+        mpv: find_executable("mpv"),
+        vlc: find_executable("vlc"),
+    }
+}
+
 /// Extract a YouTube video ID from a file path (expects a stem of length 11 or bracketed `[ID]`).
 pub fn extract_video_id_from_path(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
@@ -392,7 +454,7 @@ pub fn launch_external_player_with_options(
 }
 
 /// Playback position and duration metadata for resume-from-last-watched features.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct PlaybackProgress {
     /// Playback position in seconds
     pub position_secs: f32,
@@ -400,6 +462,18 @@ pub struct PlaybackProgress {
     pub duration_secs: f32,
     /// Unix timestamp in seconds when last updated
     pub updated_at: u64,
+    /// Optional video title for rich Watch History display
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional channel title for rich Watch History display
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_title: Option<String>,
+    /// Optional channel ID for direct channel navigation from History
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+    /// Optional thumbnail URL for Watch History cards
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
 }
 
 /// Load playback progress map (`video_id -> PlaybackProgress`) from a JSON file.

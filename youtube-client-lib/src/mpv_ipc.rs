@@ -126,10 +126,49 @@ impl MpvIpcClient {
         Ok(())
     }
 
+    /// Seek to an absolute timestamp in seconds.
+    pub fn seek_absolute(&self, seconds: f64) -> Result<()> {
+        let sec_str = format!("{seconds:.2}");
+        let _ = self.send_command(&["seek", &sec_str, "absolute"])?;
+        Ok(())
+    }
+
     /// Get current playback position in seconds if playing.
     pub fn get_time_pos(&self) -> Result<Option<f64>> {
         let res = self.send_command(&["get_property", "time-pos"])?;
         Ok(res.get("data").and_then(|d| d.as_f64()))
+    }
+
+    /// Get total media duration in seconds if known.
+    pub fn get_duration(&self) -> Result<Option<f64>> {
+        let res = self.send_command(&["get_property", "duration"])?;
+        Ok(res.get("data").and_then(|d| d.as_f64()))
+    }
+
+    /// Query whether MPV is currently paused.
+    pub fn get_pause(&self) -> Result<Option<bool>> {
+        let res = self.send_command(&["get_property", "pause"])?;
+        Ok(res.get("data").and_then(|d| d.as_bool()))
+    }
+
+    /// Query whether MPV has reached end-of-file (`eof-reached`).
+    pub fn get_eof_reached(&self) -> Result<Option<bool>> {
+        let res = self.send_command(&["get_property", "eof-reached"])?;
+        Ok(res.get("data").and_then(|d| d.as_bool()))
+    }
+
+    /// Set playback speed multiplier (e.g. 0.5, 1.0, 1.5, 2.0).
+    pub fn set_speed(&self, speed: f64) -> Result<()> {
+        let clamped = speed.clamp(0.25, 4.0);
+        let speed_str = format!("{clamped:.2}");
+        let _ = self.send_command(&["set_property", "speed", &speed_str])?;
+        Ok(())
+    }
+
+    /// Load a new file or URL into the running MPV instance (`mode`: `"replace"` or `"append-play"`).
+    pub fn loadfile(&self, target: &str, mode: &str) -> Result<()> {
+        let _ = self.send_command(&["loadfile", target, mode])?;
+        Ok(())
     }
 
     /// Set player volume (0.0 to 100.0).

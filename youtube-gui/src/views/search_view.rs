@@ -2,7 +2,7 @@ use eframe::egui;
 use std::sync::{Arc, Mutex, mpsc::Sender};
 use youtube_client_lib::{DurationFilter, SearchFilter, SearchOrder, SearchType, Video};
 
-use crate::types::{AppState, PendingAction, PlayerCommand};
+use crate::types::{AppState, PendingAction, PlayerCommand, lock_state};
 use crate::views::{draw_video_card, help_badge, render_error_banner};
 
 pub struct SearchFilterState {
@@ -110,7 +110,7 @@ pub fn render_search_view(
     let mut action = None;
 
     let recent_searches: Vec<String> = {
-        let s = state.lock().unwrap();
+        let s = lock_state(state);
         s.recent_searches.iter().cloned().collect()
     };
 

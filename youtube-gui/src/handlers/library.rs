@@ -8,7 +8,7 @@ use crate::actions::{
     spawn_fetch_new_videos, spawn_fetch_playlists, spawn_fetch_subscriptions, spawn_post_comment,
     spawn_rate_video, spawn_remove_from_playlist, spawn_subscribe, spawn_unsubscribe,
 };
-use crate::types::{AppState, PendingAction, View};
+use crate::types::{AppState, PendingAction, View, lock_state};
 
 /// Handle YouTube media library, feed, playlist, comment, and subscription actions (Single Responsibility Principle).
 pub fn handle_library_action(
@@ -19,7 +19,7 @@ pub fn handle_library_action(
     match action {
         PendingAction::RetrySubscriptions => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.subscriptions = None;
             }
             spawn_fetch_subscriptions(state.clone(), ctx.clone());
@@ -27,7 +27,7 @@ pub fn handle_library_action(
         }
         PendingAction::LoadNewVideos => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.new_videos = None;
                 s_lock.current_view = View::NewVideos;
             }
@@ -35,7 +35,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::ClearAllNewVideos => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             let ids_to_clear: Vec<String> = match &s_lock.new_videos {
                 Some(Ok(vids)) => vids.iter().map(|v| v.id.clone()).collect(),
                 _ => Vec::new(),
@@ -58,7 +58,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::DismissNewVideo { video_id } => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.cleared_video_ids.insert(video_id.clone());
             s_lock.last_dismissed_video = Some(video_id.clone());
             let cleared_path = s_lock.cleared_videos_path.clone();
@@ -74,7 +74,7 @@ pub fn handle_library_action(
         }
         PendingAction::UndoDismissVideo => {
             let restored = {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 if let Some(vid_id) = s_lock.last_dismissed_video.take() {
                     s_lock.cleared_video_ids.remove(&vid_id);
                     let cleared_path = s_lock.cleared_videos_path.clone();
@@ -96,7 +96,7 @@ pub fn handle_library_action(
         }
         PendingAction::ResetClearedVideos => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.cleared_video_ids.clear();
                 s_lock.last_dismissed_video = None;
                 let cleared_path = s_lock.cleared_videos_path.clone();
@@ -116,7 +116,7 @@ pub fn handle_library_action(
             description,
         } => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.navigate_to(View::ChannelVideos {
                     channel_id: id.clone(),
                     channel_title: title.clone(),
@@ -134,7 +134,7 @@ pub fn handle_library_action(
             description,
         } => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.current_view = View::ChannelVideos {
                     channel_id: id.clone(),
                     channel_title: title.clone(),
@@ -152,7 +152,7 @@ pub fn handle_library_action(
                 return true;
             }
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.record_search(&trimmed);
                 s_lock.navigate_to(View::SearchResults {
                     query: trimmed.clone(),
@@ -164,7 +164,7 @@ pub fn handle_library_action(
         }
         PendingAction::RetrySearch { query, filter } => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.current_view = View::SearchResults {
                     query: query.clone(),
                     videos: None,
@@ -174,14 +174,14 @@ pub fn handle_library_action(
             true
         }
         PendingAction::ClearRecentSearches => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.recent_searches.clear();
             s_lock.set_toast("Recent search history cleared.", false);
             true
         }
         PendingAction::LoadPlaylists => {
             let cache = {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 let cached = s_lock.playlists.clone();
                 s_lock.navigate_clear_history(View::Playlists {
                     playlists: cached.clone(),
@@ -195,7 +195,7 @@ pub fn handle_library_action(
         }
         PendingAction::RetryPlaylists => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.playlists = None;
                 s_lock.current_view = View::Playlists { playlists: None };
             }
@@ -204,7 +204,7 @@ pub fn handle_library_action(
         }
         PendingAction::LoadPlaylistVideos { id, title } => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.navigate_to(View::PlaylistVideos {
                     playlist_id: id.clone(),
                     playlist_title: title.clone(),
@@ -216,7 +216,7 @@ pub fn handle_library_action(
         }
         PendingAction::RetryPlaylistVideos { id, title } => {
             {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.current_view = View::PlaylistVideos {
                     playlist_id: id.clone(),
                     playlist_title: title.clone(),
@@ -228,7 +228,7 @@ pub fn handle_library_action(
         }
         PendingAction::LoadVideoDetails { video } => {
             let cache = {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.playlist_action_status = None;
                 s_lock.navigate_to(View::VideoDetails {
                     video: video.clone(),
@@ -247,7 +247,7 @@ pub fn handle_library_action(
         }
         PendingAction::RetryVideoDetails { video } => {
             let cache = {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.playlist_action_status = None;
                 s_lock.current_view = View::VideoDetails {
                     video: video.clone(),
@@ -336,7 +336,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::ExportSubscriptionsOpml => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             if let Some(Ok(ref subs)) = s_lock.subscriptions {
                 let imports: Vec<youtube_client_lib::SubscriptionImport> = subs
                     .iter()
@@ -369,7 +369,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::ImportSubscriptionsFile { path } => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             let registry = youtube_client_lib::SubscriptionFormatRegistry::with_defaults();
             match registry.import_file(path) {
                 Ok(imported) => {
@@ -377,6 +377,11 @@ pub fn handle_library_action(
                     if count == 0 {
                         s_lock.set_toast("No channels found in file.", true);
                     } else {
+                        if let Some(ref backend) = s_lock.cached_backend {
+                            if let Some(store) = backend.local_store() {
+                                let _ = store.import_subscriptions(&imported);
+                            }
+                        }
                         let mut current = match s_lock.subscriptions.take() {
                             Some(Ok(subs)) => Arc::unwrap_or_clone(subs),
                             _ => Vec::new(),
@@ -409,12 +414,13 @@ pub fn handle_library_action(
             true
         }
         PendingAction::DeleteDownloadedFile { path, video_id } => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             match std::fs::remove_file(path) {
                 Ok(_) => {
                     if let Some(vid) = video_id {
                         s_lock.downloads.remove(vid);
                     }
+                    s_lock.library_items.retain(|i| i.path != *path);
                     s_lock.set_toast(
                         format!(
                             "Deleted file: {}",
@@ -431,7 +437,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::ClearHistory => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.playback_positions.clear();
             s_lock.save_playback_positions();
             s_lock.set_toast("Watch history cleared.", false);
@@ -439,7 +445,7 @@ pub fn handle_library_action(
             true
         }
         PendingAction::RemoveHistoryItem { video_id } => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.playback_positions.remove(video_id);
             s_lock.save_playback_positions();
             s_lock.set_toast(format!("Removed '{video_id}' from history."), false);
@@ -453,7 +459,7 @@ pub fn handle_library_action(
                 path.parent().unwrap_or(path).to_path_buf()
             };
             if let Err(e) = open::that_detached(&folder) {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.set_toast(format!("Failed to open folder: {e}"), true);
             }
             true

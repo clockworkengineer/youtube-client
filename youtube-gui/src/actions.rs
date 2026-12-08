@@ -18,6 +18,15 @@ pub async fn get_client_async(state: &Arc<Mutex<AppState>>) -> Result<YoutubeBac
         }
     }
 
+    let cfg = youtube_client_lib::load_config();
+    if cfg.local_mode.unwrap_or(false) {
+        let backend =
+            YoutubeBackend::local(youtube_client_lib::LocalPrivacyBackend::load_default());
+        let mut s = lock_state(state);
+        s.cached_backend = Some(backend.clone());
+        return Ok(backend);
+    }
+
     let (client_id, client_secret) =
         youtube_client_lib::resolve_credentials(None, None, std::path::Path::new("config.json"))
             .map_err(|e| e.to_string())?;
@@ -73,11 +82,14 @@ pub fn spawn_client_action<F, Fut, T>(
 {
     let state_clone = state.clone();
     tokio::spawn(async move {
-        let res = async {
+        let (res, is_local) = async {
             let client = get_client_async(&state_clone).await?;
-            f(client).await
+            let local = client.is_local();
+            Ok::<_, String>((f(client).await?, local))
         }
-        .await;
+        .await
+        .map(|(v, local)| (Ok(v), local))
+        .unwrap_or_else(|e| (Err(e), false));
 
         let mut s = lock_state(&state_clone);
         if let Err(e) = &res {
@@ -86,7 +98,7 @@ pub fn spawn_client_action<F, Fut, T>(
                 "ERROR",
                 &format!("Error during {action_name}: {e}"),
             );
-        } else {
+        } else if !is_local {
             let cost = match action_name {
                 "search_videos" => youtube_client_lib::costs::SEARCH,
                 "rate_video"
@@ -97,7 +109,7 @@ pub fn spawn_client_action<F, Fut, T>(
                 | "delete_playlist"
                 | "unsubscribe"
                 | "subscribe" => youtube_client_lib::costs::WRITE,
-                "fetch_new_videos" => 6,
+                "fetch_new_videos" => 1,
                 _ => youtube_client_lib::costs::READ,
             };
             s.quota_tracker.record_cost(cost);
@@ -107,16 +119,40 @@ pub fn spawn_client_action<F, Fut, T>(
     });
 }
 
+pub fn spawn_refresh_library(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
+    let downloads_dir = lock_state(&state).downloads_dir.clone();
+    tokio::spawn(async move {
+        let items = if downloads_dir.exists() {
+            youtube_client_lib::utils::scan_downloaded_items(&downloads_dir)
+        } else {
+            Vec::new()
+        };
+        let mut s = lock_state(&state);
+        s.library_items = items;
+        ctx.request_repaint();
+    });
+}
+
 pub fn spawn_fetch_subscriptions(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
     spawn_client_action(
         state,
         ctx,
         "fetch_subscriptions",
         |client| async move {
-            client
-                .list_subscriptions(50)
-                .await
-                .map_err(|e| format!("Failed to fetch subscriptions: {e}"))
+            let mut all_subs = Vec::new();
+            let mut page_token: Option<String> = None;
+            for _ in 0..20 {
+                let page = client
+                    .list_subscriptions_page(50, page_token.as_deref())
+                    .await
+                    .map_err(|e| format!("Failed to fetch subscriptions: {e}"))?;
+                all_subs.extend(page.items);
+                match page.next_page_token {
+                    Some(tok) if !tok.is_empty() => page_token = Some(tok),
+                    _ => break,
+                }
+            }
+            Ok(all_subs)
         },
         |res, s, ctx| {
             match res {
@@ -139,11 +175,56 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
         ctx,
         "fetch_new_videos",
         |client| async move {
-            let subs = client
-                .list_subscriptions(10)
-                .await
-                .map_err(|e| format!("Failed to fetch subscriptions for new videos feed: {e}"))?;
+            // Fetch all subscribed channels (paginated)
+            let mut subs = Vec::new();
+            let mut page_token: Option<String> = None;
+            for _ in 0..20 {
+                let page = client
+                    .list_subscriptions_page(50, page_token.as_deref())
+                    .await
+                    .map_err(|e| {
+                        format!("Failed to fetch subscriptions for new videos feed: {e}")
+                    })?;
+                subs.extend(page.items);
+                match page.next_page_token {
+                    Some(tok) if !tok.is_empty() => page_token = Some(tok),
+                    _ => break,
+                }
+            }
 
+            if subs.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let cfg = youtube_client_lib::load_config();
+            let mut filter_rules = client
+                .local_store()
+                .map(|s| s.filter_rules())
+                .unwrap_or_default();
+            if cfg.hide_shorts.unwrap_or(false) {
+                filter_rules.hide_shorts = true;
+            }
+            if let Some(kws) = cfg.blocked_keywords {
+                filter_rules.blocked_keywords.extend(kws);
+            }
+
+            // Primary: Concurrent zero-quota RSS aggregation across ALL subscribed channels
+            let channel_ids: Vec<String> = subs.iter().map(|s| s.channel_id.clone()).collect();
+            let http = youtube_client_lib::utils::default_http_client();
+            let rss_videos = youtube_client_lib::fetch_subscription_feed_rss(
+                &http,
+                &channel_ids,
+                youtube_client_lib::DEFAULT_FEED_CONCURRENCY,
+                5,
+                Some(&filter_rules),
+            )
+            .await;
+
+            if !rss_videos.is_empty() || client.is_local() {
+                return Ok(rss_videos);
+            }
+
+            // Fallback (e.g. Mock backend or offline RSS failure): query first 5 via API
             let client_arc = Arc::new(client);
             let mut handles = Vec::new();
             for sub in subs.into_iter().take(5) {
@@ -159,6 +240,7 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
                     all_videos.extend(vids);
                 }
             }
+            all_videos.retain(|v| !filter_rules.should_hide(v));
             all_videos.sort_by(|a, b| b.published_at.cmp(&a.published_at));
             Ok(all_videos)
         },
@@ -307,12 +389,19 @@ pub fn spawn_download(
 ) {
     let video_id = video.id.clone();
     let video_title = video.title.clone();
-    {
+    let cancel_token = tokio_util::sync::CancellationToken::new();
+    let semaphore = {
         let mut s = lock_state(&state);
+        if let Some(old) = s
+            .download_cancel_tokens
+            .insert(video_id.clone(), cancel_token.clone())
+        {
+            old.cancel();
+        }
         s.downloads.insert(
             video_id.clone(),
             DownloadStatus::Downloading {
-                progress: "Starting...".to_string(),
+                progress: "Queued...".to_string(),
             },
         );
         let kind = if is_audio {
@@ -320,19 +409,39 @@ pub fn spawn_download(
         } else {
             "video (MP4)"
         };
-        s.set_toast(
-            format!("Started downloading {kind}: {}", video.title),
-            false,
-        );
-    }
+        s.set_toast(format!("Queued {kind} download: {}", video.title), false);
+        s.download_semaphore.clone()
+    };
     let state_clone = state.clone();
     let ctx_clone = ctx.clone();
     tokio::spawn(async move {
+        let permit = tokio::select! {
+            _ = cancel_token.cancelled() => {
+                let mut s = lock_state(&state_clone);
+                s.download_cancel_tokens.remove(&video_id);
+                s.downloads.remove(&video_id);
+                s.set_toast(format!("Download cancelled: {video_title}"), false);
+                ctx_clone.request_repaint();
+                return;
+            }
+            p = semaphore.acquire_owned() => match p {
+                Ok(permit) => permit,
+                Err(_) => return,
+            }
+        };
+
         let res: Result<std::path::PathBuf, String> = async {
             let (downloads_base, log_file) = {
-                let s = lock_state(&state_clone);
+                let mut s = lock_state(&state_clone);
+                s.downloads.insert(
+                    video_id.clone(),
+                    DownloadStatus::Downloading {
+                        progress: "Starting...".to_string(),
+                    },
+                );
                 (s.downloads_dir.clone(), s.log_file.clone())
             };
+            ctx_clone.request_repaint();
 
             let output_path = get_download_path(
                 &downloads_base,
@@ -357,29 +466,39 @@ pub fn spawn_download(
             } else {
                 youtube_client_lib::download::DownloadFormat::Mp4
             };
-            let mut options =
-                youtube_client_lib::download::DownloadOptions::new(format).with_log_file(log_file);
+            let config = youtube_client_lib::load_config();
+            let mut options = youtube_client_lib::download::DownloadOptions::new(format)
+                .with_log_file(log_file)
+                .with_cancellation_token(cancel_token.clone())
+                .with_embed_subtitles(!is_audio && config.embed_subtitles.unwrap_or(false))
+                .with_embed_metadata(config.embed_metadata.unwrap_or(true));
+
+            if config.sponsorblock_remove_downloads.unwrap_or(false) {
+                let cats = config
+                    .sponsorblock_categories
+                    .as_ref()
+                    .map(|v| v.join(","))
+                    .unwrap_or_else(|| "sponsor,selfpromo".to_string());
+                options = options.with_sponsorblock_remove(cats);
+            }
+            if let Some(ref proxy) = config.proxy_url {
+                options = options.with_proxy(proxy);
+            }
 
             if let Some(res) = resolution {
                 options = options.with_resolution(res);
-            } else {
-                let config = youtube_client_lib::load_config();
-                if let Some(ref r) = config.preferred_resolution {
-                    options = options.with_resolution(
-                        youtube_client_lib::download::VideoResolution::from_str_loose(r),
-                    );
-                }
+            } else if let Some(ref r) = config.preferred_resolution {
+                options = options.with_resolution(
+                    youtube_client_lib::download::VideoResolution::from_str_loose(r),
+                );
             }
 
             if let Some(ab) = audio_bitrate {
                 options = options.with_audio_bitrate(ab);
-            } else {
-                let config = youtube_client_lib::load_config();
-                if let Some(ref a) = config.preferred_audio_bitrate {
-                    options = options.with_audio_bitrate(
-                        youtube_client_lib::download::AudioBitrate::from_str_loose(a),
-                    );
-                }
+            } else if let Some(ref a) = config.preferred_audio_bitrate {
+                options = options.with_audio_bitrate(
+                    youtube_client_lib::download::AudioBitrate::from_str_loose(a),
+                );
             }
 
             let state_inner = state_clone.clone();
@@ -391,7 +510,7 @@ pub fn spawn_download(
                     s.downloads.insert(
                         vid_id.clone(),
                         DownloadStatus::Downloading {
-                            progress: prog.to_string(),
+                            progress: prog.format_rich_status(),
                         },
                     );
                     ctx_inner.request_repaint();
@@ -402,18 +521,31 @@ pub fn spawn_download(
             Ok(output_path)
         }
         .await;
+        drop(permit);
 
         let mut s = lock_state(&state_clone);
-        match res {
+        s.download_cancel_tokens.remove(&video_id);
+        let completed = match res {
             Ok(path) => {
                 s.downloads.insert(video_id, DownloadStatus::Finished(path));
                 s.set_toast(format!("Download complete: {video_title}"), false);
+                true
+            }
+            Err(_) if cancel_token.is_cancelled() => {
+                s.downloads.remove(&video_id);
+                s.set_toast(format!("Download cancelled: {video_title}"), false);
+                false
             }
             Err(e) => {
                 s.downloads
                     .insert(video_id, DownloadStatus::Failed(e.clone()));
                 s.set_toast(format!("Download failed: {e}"), true);
+                false
             }
+        };
+        drop(s);
+        if completed {
+            spawn_refresh_library(state_clone, ctx_clone.clone());
         }
         ctx_clone.request_repaint();
     });
@@ -605,6 +737,25 @@ pub fn spawn_fetch_comments(state: Arc<Mutex<AppState>>, ctx: egui::Context, vid
                 let mut s = lock_state(&sb_state);
                 s.sponsor_segments.insert(sb_vid_id, segments);
                 sb_ctx.request_repaint();
+            }
+        });
+    }
+
+    // Also fetch DeArrow clean title in parallel if enabled
+    if config.dearrow_enabled.unwrap_or(true) {
+        let da_state = state.clone();
+        let da_ctx = ctx.clone();
+        let da_vid_id = vid_id.clone();
+        tokio::spawn(async move {
+            let http = youtube_client_lib::utils::default_http_client();
+            if let Ok(Some(branding)) =
+                youtube_client_lib::dearrow::fetch_dearrow_branding(&http, &da_vid_id).await
+            {
+                if let Some(clean_title) = branding.title {
+                    let mut s = lock_state(&da_state);
+                    s.dearrow_titles.insert(da_vid_id, clean_title);
+                    da_ctx.request_repaint();
+                }
             }
         });
     }

@@ -53,6 +53,32 @@ pub fn render_playlist_videos_view(
                 title: playlist_title.to_string(),
             });
         }
+        if let Some(Ok(vids)) = videos {
+            if !vids.is_empty() {
+                if ui
+                    .button("📥 Download All (MP4)")
+                    .on_hover_text(
+                        "Queue all videos in this playlist for MP4 download (max 2 concurrent)",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::DownloadPlaylist {
+                        videos: vids.as_ref().clone(),
+                        is_audio: false,
+                    });
+                }
+                if ui
+                    .button("🎧 Download All (MP3)")
+                    .on_hover_text("Queue all videos in this playlist for MP3 audio download")
+                    .clicked()
+                {
+                    action = Some(PendingAction::DownloadPlaylist {
+                        videos: vids.as_ref().clone(),
+                        is_audio: true,
+                    });
+                }
+            }
+        }
     });
     ui.add_space(10.0);
     ui.separator();

@@ -50,6 +50,43 @@ struct YoutubeGuiApp {
     window_maximized: Option<bool>,
     window_dirty: bool,
     last_window_change: Option<std::time::Instant>,
+    applied_theme: String,
+    command_palette_open: bool,
+    command_palette_query: String,
+}
+
+fn apply_theme(ctx: &egui::Context, theme: &str) {
+    let mut visuals = match theme {
+        "light" => egui::Visuals::light(),
+        "oled" => {
+            let mut v = egui::Visuals::dark();
+            v.panel_fill = egui::Color32::BLACK;
+            v.window_fill = egui::Color32::from_rgb(8, 8, 10);
+            v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(10, 10, 12);
+            v.widgets.inactive.bg_fill = egui::Color32::from_rgb(20, 20, 24);
+            v.widgets.hovered.bg_fill = egui::Color32::from_rgb(32, 34, 40);
+            v
+        }
+        "catppuccin" => {
+            let mut v = egui::Visuals::dark();
+            v.panel_fill = egui::Color32::from_rgb(30, 30, 46); // Mocha Base
+            v.window_fill = egui::Color32::from_rgb(24, 24, 37); // Mocha Mantle
+            v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(30, 30, 46);
+            v.widgets.inactive.bg_fill = egui::Color32::from_rgb(49, 50, 68); // Surface0
+            v.widgets.hovered.bg_fill = egui::Color32::from_rgb(69, 71, 90); // Surface1
+            v.selection.bg_fill = egui::Color32::from_rgb(137, 180, 250); // Blue
+            v
+        }
+        _ => {
+            let mut v = egui::Visuals::dark();
+            v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(26, 27, 30);
+            v.widgets.inactive.bg_fill = egui::Color32::from_rgb(33, 37, 43);
+            v.widgets.hovered.bg_fill = egui::Color32::from_rgb(41, 46, 54);
+            v
+        }
+    };
+    visuals.window_rounding = egui::Rounding::same(8.0);
+    ctx.set_visuals(visuals);
 }
 
 impl YoutubeGuiApp {
@@ -73,14 +110,11 @@ impl YoutubeGuiApp {
     }
 
     fn new(cc: &eframe::CreationContext<'_>, log_file: PathBuf) -> Self {
-        // Customize the styling to make it look premium
-        let mut visuals = egui::Visuals::dark();
-        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(26, 27, 30);
-        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(33, 37, 43);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(41, 46, 54);
-        cc.egui_ctx.set_visuals(visuals);
-
         let config = youtube_client_lib::load_config();
+        let initial_theme = config.theme.clone().unwrap_or_else(|| "dark".to_string());
+        apply_theme(&cc.egui_ctx, &initial_theme);
+        let dep_health = youtube_client_lib::utils::check_dependency_health();
+
         let client_id_input = config.client_id.unwrap_or_default();
         let client_secret_input = config.client_secret.unwrap_or_default();
         let downloads_dir = PathBuf::from(
@@ -114,15 +148,10 @@ impl YoutubeGuiApp {
             logging_in: false,
             login_error: None,
             downloads,
-            player_state: PlayerState {
-                current_title: String::new(),
-                current_video_id: None,
-                playing: false,
-                buffering: false,
-                volume: 1.0,
-                position_secs: 0.0,
-                duration_secs: 0.0,
-            },
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: Vec::new(),
+            player_state: PlayerState::default(),
             playlists: None,
             playlist_action_status: None,
             downloads_dir: downloads_dir.clone(),
@@ -136,9 +165,15 @@ impl YoutubeGuiApp {
             cached_backend: None,
             toast: None,
             sponsor_segments: HashMap::new(),
+            dearrow_titles: HashMap::new(),
             recent_searches: VecDeque::new(),
             last_dismissed_video: None,
             audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: initial_theme.clone(),
+            dep_health,
         }));
 
         let http_client = youtube_client_lib::utils::default_http_client();
@@ -158,8 +193,10 @@ impl YoutubeGuiApp {
             if bg_downloads_dir.exists() {
                 let mut scanned = HashMap::new();
                 scan_downloads_dir(&bg_downloads_dir, &mut scanned);
+                let items = youtube_client_lib::utils::scan_downloaded_items(&bg_downloads_dir);
                 let mut s = lock_state(&bg_state);
                 s.downloads.extend(scanned);
+                s.library_items = items;
                 bg_ctx.request_repaint();
             }
         });
@@ -186,6 +223,9 @@ impl YoutubeGuiApp {
             window_maximized: config.window_maximized,
             window_dirty: false,
             last_window_change: None,
+            applied_theme: initial_theme,
+            command_palette_open: false,
+            command_palette_query: String::new(),
         }
     }
 
@@ -219,6 +259,7 @@ impl YoutubeGuiApp {
             View::VideoDetails { video, .. } => PendingAction::RetryVideoDetails {
                 video: video.clone(),
             },
+            View::Library => PendingAction::RefreshLibrary,
             _ => PendingAction::None,
         }
     }
@@ -301,6 +342,22 @@ impl eframe::App for YoutubeGuiApp {
             self.save_window_state();
         }
 
+        // Apply live theme changes immediately
+        let desired_theme = lock_state(&self.state).active_theme.clone();
+        if desired_theme != self.applied_theme {
+            apply_theme(ctx, &desired_theme);
+            self.applied_theme = desired_theme;
+        }
+
+        // Drain any background auto-triggered action (e.g. auto-advance queue on track/MPV finish)
+        let auto_action = {
+            let mut s = lock_state(&self.state);
+            s.pending_auto_action.take()
+        };
+        if let Some(auto_act) = auto_action {
+            dispatch_pending_action(auto_act, &self.state, &self.audio_tx, ctx);
+        }
+
         let (
             current_view,
             has_history,
@@ -310,6 +367,12 @@ impl eframe::App for YoutubeGuiApp {
             player_buffering,
             player_pos,
             player_dur,
+            player_speed,
+            is_external_mpv,
+            queue_len,
+            has_prev_queue,
+            repeat_mode,
+            show_queue_drawer,
         ) = {
             let s = lock_state(&self.state);
             (
@@ -321,6 +384,12 @@ impl eframe::App for YoutubeGuiApp {
                 s.player_state.buffering,
                 s.player_state.position_secs,
                 s.player_state.duration_secs,
+                s.player_state.playback_speed,
+                s.player_state.is_external_mpv,
+                s.queue.len(),
+                s.queue.has_previous(),
+                s.queue.repeat_mode(),
+                s.show_queue_drawer,
             )
         };
         let mut action = PendingAction::None;
@@ -366,6 +435,23 @@ impl eframe::App for YoutubeGuiApp {
                                 .to_string(),
                         )
                     };
+                    let invidious = if self.settings_form.invidious_instance.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.settings_form.invidious_instance.trim().to_string())
+                    };
+                    let blocked_keywords: Vec<String> = self
+                        .settings_form
+                        .blocked_keywords_input
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let proxy_url = if self.settings_form.proxy_url.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.settings_form.proxy_url.trim().to_string())
+                    };
                     action = PendingAction::SaveSettings {
                         player_path: player,
                         downloads_dir: dir,
@@ -374,7 +460,28 @@ impl eframe::App for YoutubeGuiApp {
                         preferred_audio_bitrate: bitrate,
                         sponsorblock_enabled: self.settings_form.sponsorblock_enabled,
                         sponsorblock_categories: self.settings_form.sponsorblock_categories.clone(),
+                        local_mode: self.settings_form.local_mode,
+                        invidious_instance: invidious,
+                        hide_shorts: self.settings_form.hide_shorts,
+                        dearrow_enabled: self.settings_form.dearrow_enabled,
+                        distraction_free_mode: self.settings_form.distraction_free_mode,
+                        blocked_keywords,
+                        embed_subtitles: self.settings_form.embed_subtitles,
+                        embed_metadata: self.settings_form.embed_metadata,
+                        sponsorblock_remove_downloads: self
+                            .settings_form
+                            .sponsorblock_remove_downloads,
+                        proxy_url,
+                        theme: self.settings_form.theme.clone(),
                     };
+                }
+
+                // Ctrl+K toggles the quick Command Palette
+                if i.modifiers.command && i.key_pressed(egui::Key::K) {
+                    self.command_palette_open = !self.command_palette_open;
+                    if self.command_palette_open {
+                        self.command_palette_query.clear();
+                    }
                 }
 
                 // Ctrl+F focuses top search bar
@@ -414,9 +521,11 @@ impl eframe::App for YoutubeGuiApp {
                         focus_top_search = true;
                     }
 
-                    // Space toggles pause/resume when audio is loaded
+                    // Space toggles pause/resume when media is loaded
                     if i.key_pressed(egui::Key::Space) && !player_title.is_empty() {
-                        if player_playing {
+                        if is_external_mpv {
+                            action = PendingAction::MpvTogglePause;
+                        } else if player_playing {
                             let _ = self.audio_tx.send(PlayerCommand::Pause);
                         } else {
                             let _ = self.audio_tx.send(PlayerCommand::Resume);
@@ -445,113 +554,329 @@ impl eframe::App for YoutubeGuiApp {
             });
         }
 
-        if !is_login && !player_title.is_empty() {
+        if !is_login && (!player_title.is_empty() || queue_len > 0) {
             if player_playing || player_buffering {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
 
+            if show_queue_drawer {
+                egui::SidePanel::right("queue_drawer")
+                    .resizable(true)
+                    .default_width(280.0)
+                    .min_width(220.0)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.heading(
+                                egui::RichText::new(format!("📋 Up Next ({queue_len})"))
+                                    .size(16.0)
+                                    .strong(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("✖").on_hover_text("Close Queue").clicked()
+                                    {
+                                        action = PendingAction::ToggleQueueDrawer;
+                                    }
+                                    if queue_len > 0
+                                        && ui
+                                            .small_button("🗑 Clear")
+                                            .on_hover_text("Clear upcoming queue")
+                                            .clicked()
+                                    {
+                                        action = PendingAction::ClearQueue;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        let queue_items: Vec<youtube_client_lib::QueueItem> = {
+                            let s = lock_state(&self.state);
+                            s.queue.items().iter().cloned().collect()
+                        };
+                        if queue_items.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(30.0);
+                                ui.label(
+                                    egui::RichText::new("Queue is empty.")
+                                        .color(egui::Color32::GRAY),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Click '+ Queue' on any video card to build a playlist.",
+                                    )
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                                );
+                            });
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for (idx, item) in queue_items.iter().enumerate() {
+                                    ui.group(|ui| {
+                                        ui.horizontal(|ui| {
+                                            let badge = if item.is_audio { "🎧" } else { "🎬" };
+                                            ui.label(badge);
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&item.title)
+                                                        .strong()
+                                                        .small(),
+                                                );
+                                                if !item.channel_title.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(&item.channel_title)
+                                                            .small()
+                                                            .color(egui::Color32::GRAY),
+                                                    );
+                                                }
+                                            });
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if idx > 0 && ui.small_button("⬆").clicked() {
+                                                action = PendingAction::MoveQueueItem {
+                                                    index: idx,
+                                                    up: true,
+                                                };
+                                            }
+                                            if idx + 1 < queue_items.len()
+                                                && ui.small_button("⬇").clicked()
+                                            {
+                                                action = PendingAction::MoveQueueItem {
+                                                    index: idx,
+                                                    up: false,
+                                                };
+                                            }
+                                            if ui
+                                                .small_button("✖ Remove")
+                                                .on_hover_text("Remove from queue")
+                                                .clicked()
+                                            {
+                                                action =
+                                                    PendingAction::RemoveFromQueue { index: idx };
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(3.0);
+                                }
+                            });
+                        }
+                    });
+            }
+
             egui::TopBottomPanel::bottom("audio_player").show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if player_buffering {
                         ui.spinner();
                         ui.label(egui::RichText::new("⏳ Audio:").strong());
+                    } else if is_external_mpv {
+                        ui.label(
+                            egui::RichText::new("🎬 MPV:")
+                                .strong()
+                                .color(egui::Color32::from_rgb(130, 200, 255)),
+                        );
+                    } else if !player_title.is_empty() {
+                        ui.label(egui::RichText::new("🎵 Audio:").strong());
                     } else {
-                        ui.label(egui::RichText::new("🎵 Playing:").strong());
+                        ui.label(egui::RichText::new("📋 Queue Ready:").strong());
                     }
-                    ui.label(&player_title);
+                    if !player_title.is_empty() {
+                        ui.label(&player_title);
+                    }
 
-                    ui.add_space(15.0);
+                    ui.add_space(10.0);
 
                     if ui
-                        .add_enabled(!player_buffering, egui::Button::new("⏪ 10s"))
+                        .add_enabled(has_prev_queue, egui::Button::new("⏮"))
+                        .on_hover_text("Previous item in queue history")
+                        .clicked()
+                    {
+                        action = PendingAction::PlayPrevInQueue;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            !player_buffering && !player_title.is_empty(),
+                            egui::Button::new("⏪ 10s"),
+                        )
                         .on_hover_text("Rewind 10 seconds")
                         .clicked()
                     {
-                        let _ = self.audio_tx.send(PlayerCommand::Skip(-10));
+                        if is_external_mpv {
+                            action = PendingAction::MpvSeekRelative { secs: -10.0 };
+                        } else {
+                            let _ = self.audio_tx.send(PlayerCommand::Skip(-10));
+                        }
                     }
 
                     if player_playing {
                         if ui
                             .button("⏸ Pause")
-                            .on_hover_text("Pause audio playback (Space)")
+                            .on_hover_text("Pause playback (Space)")
                             .clicked()
                         {
-                            let _ = self.audio_tx.send(PlayerCommand::Pause);
+                            if is_external_mpv {
+                                action = PendingAction::MpvTogglePause;
+                            } else {
+                                let _ = self.audio_tx.send(PlayerCommand::Pause);
+                            }
                         }
                     } else if ui
-                        .add_enabled(!player_buffering, egui::Button::new("▶ Resume"))
-                        .on_hover_text("Resume audio playback (Space)")
+                        .add_enabled(
+                            !player_buffering && !player_title.is_empty(),
+                            egui::Button::new("▶ Resume"),
+                        )
+                        .on_hover_text("Resume playback (Space)")
                         .clicked()
                     {
-                        let _ = self.audio_tx.send(PlayerCommand::Resume);
+                        if is_external_mpv {
+                            action = PendingAction::MpvTogglePause;
+                        } else {
+                            let _ = self.audio_tx.send(PlayerCommand::Resume);
+                        }
                     }
 
                     if ui
-                        .add_enabled(!player_buffering, egui::Button::new("⏩ 10s"))
+                        .add_enabled(
+                            !player_buffering && !player_title.is_empty(),
+                            egui::Button::new("⏩ 10s"),
+                        )
                         .on_hover_text("Fast-forward 10 seconds")
                         .clicked()
                     {
-                        let _ = self.audio_tx.send(PlayerCommand::Skip(10));
-                    }
-
-                    if ui
-                        .button("⏹ Stop")
-                        .on_hover_text("Stop audio playback or cancel buffering")
-                        .clicked()
-                    {
-                        let _ = self.audio_tx.send(PlayerCommand::Stop);
-                    }
-
-                    ui.add_space(15.0);
-
-                    // Scrubber and time
-                    let format_time = |secs: f32| -> String {
-                        let total = secs.max(0.0) as u32;
-                        let m = total / 60;
-                        let s = total % 60;
-                        format!("{m:02}:{s:02}")
-                    };
-
-                    let time_label = if player_dur > 0.0 {
-                        format!("{} / {}", format_time(player_pos), format_time(player_dur))
-                    } else {
-                        format_time(player_pos)
-                    };
-                    ui.label(egui::RichText::new(time_label).monospace());
-
-                    if player_dur > 0.0 {
-                        let mut seek_pos = player_pos.clamp(0.0, player_dur);
-                        let slider = ui.add(
-                            egui::Slider::new(&mut seek_pos, 0.0..=player_dur).show_value(false),
-                        );
-                        if slider.drag_released() || (slider.changed() && !slider.dragged()) {
-                            let _ = self.audio_tx.send(PlayerCommand::Seek(
-                                std::time::Duration::from_secs_f32(seek_pos),
-                            ));
+                        if is_external_mpv {
+                            action = PendingAction::MpvSeekRelative { secs: 10.0 };
+                        } else {
+                            let _ = self.audio_tx.send(PlayerCommand::Skip(10));
                         }
                     }
 
-                    ui.add_space(15.0);
-                    ui.label("🔊");
-                    let mut vol = self.volume;
                     if ui
-                        .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
-                        .on_hover_text(format!("Volume: {:.0}%", vol * 100.0))
-                        .changed()
+                        .add_enabled(
+                            queue_len > 0 || repeat_mode != youtube_client_lib::RepeatMode::Off,
+                            egui::Button::new("⏭"),
+                        )
+                        .on_hover_text("Play next item in queue")
+                        .clicked()
                     {
-                        self.volume = vol;
-                        self.muted = false;
-                        let _ = self.audio_tx.send(PlayerCommand::SetVolume(vol));
+                        action = PendingAction::PlayNextInQueue;
                     }
-                    let mute_text = if self.muted {
-                        "🔇 Unmute"
-                    } else {
-                        "🔈 Mute"
-                    };
-                    if ui.button(mute_text).clicked() {
-                        self.muted = !self.muted;
-                        let target_vol = if self.muted { 0.0 } else { self.volume };
-                        let _ = self.audio_tx.send(PlayerCommand::SetVolume(target_vol));
+
+                    if !player_title.is_empty()
+                        && ui
+                            .button("⏹ Stop")
+                            .on_hover_text("Stop playback or close MPV")
+                            .clicked()
+                    {
+                        if is_external_mpv {
+                            action = PendingAction::MpvQuit;
+                        } else {
+                            let _ = self.audio_tx.send(PlayerCommand::Stop);
+                        }
+                    }
+
+                    ui.add_space(8.0);
+
+                    // Speed selector (0.5x .. 2.0x)
+                    egui::ComboBox::from_id_source("playback_speed_cb")
+                        .selected_text(format!("{player_speed:.2}x"))
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            for spd in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
+                                if ui
+                                    .selectable_label(
+                                        (player_speed - spd).abs() < 0.01,
+                                        format!("{spd:.2}x"),
+                                    )
+                                    .clicked()
+                                {
+                                    action = PendingAction::SetPlaybackSpeed { speed: spd };
+                                }
+                            }
+                        });
+
+                    if ui
+                        .button(repeat_mode.label())
+                        .on_hover_text("Cycle queue repeat mode (Off / All / One)")
+                        .clicked()
+                    {
+                        action = PendingAction::CycleRepeatMode;
+                    }
+
+                    if ui
+                        .selectable_label(show_queue_drawer, format!("📋 Queue ({queue_len})"))
+                        .on_hover_text("Toggle Up Next queue panel")
+                        .clicked()
+                    {
+                        action = PendingAction::ToggleQueueDrawer;
+                    }
+
+                    if !player_title.is_empty() {
+                        ui.add_space(10.0);
+
+                        // Scrubber and time
+                        let format_time = |secs: f32| -> String {
+                            let total = secs.max(0.0) as u32;
+                            let m = total / 60;
+                            let s = total % 60;
+                            format!("{m:02}:{s:02}")
+                        };
+
+                        let time_label = if player_dur > 0.0 {
+                            format!("{} / {}", format_time(player_pos), format_time(player_dur))
+                        } else {
+                            format_time(player_pos)
+                        };
+                        ui.label(egui::RichText::new(time_label).monospace());
+
+                        if player_dur > 0.0 {
+                            let mut seek_pos = player_pos.clamp(0.0, player_dur);
+                            let slider = ui.add(
+                                egui::Slider::new(&mut seek_pos, 0.0..=player_dur)
+                                    .show_value(false),
+                            );
+                            if slider.drag_released() || (slider.changed() && !slider.dragged()) {
+                                if is_external_mpv {
+                                    action = PendingAction::MpvSeekAbsolute {
+                                        secs: seek_pos as f64,
+                                    };
+                                } else {
+                                    let _ = self.audio_tx.send(PlayerCommand::Seek(
+                                        std::time::Duration::from_secs_f32(seek_pos),
+                                    ));
+                                }
+                            }
+                        }
+
+                        ui.add_space(10.0);
+                        ui.label("🔊");
+                        let mut vol = self.volume;
+                        if ui
+                            .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
+                            .on_hover_text(format!("Volume: {:.0}%", vol * 100.0))
+                            .changed()
+                        {
+                            self.volume = vol;
+                            self.muted = false;
+                            if is_external_mpv {
+                                action = PendingAction::MpvSetVolume { volume: vol };
+                            } else {
+                                let _ = self.audio_tx.send(PlayerCommand::SetVolume(vol));
+                            }
+                        }
+                        let mute_text = if self.muted {
+                            "🔇 Unmute"
+                        } else {
+                            "🔈 Mute"
+                        };
+                        if ui.button(mute_text).clicked() {
+                            self.muted = !self.muted;
+                            let target_vol = if self.muted { 0.0 } else { self.volume };
+                            if is_external_mpv {
+                                action = PendingAction::MpvSetVolume { volume: target_vol };
+                            } else {
+                                let _ = self.audio_tx.send(PlayerCommand::SetVolume(target_vol));
+                            }
+                        }
                     }
                 });
             });
@@ -589,10 +914,30 @@ impl eframe::App for YoutubeGuiApp {
                         .clicked();
                     if enter_pressed || search_clicked {
                         let q = self.search_input.trim().to_string();
-                        action = PendingAction::Search {
-                            query: q,
-                            filter: Some(self.search_filter_state.to_search_filter()),
-                        };
+                        if let Some(vid_id) = youtube_client_lib::extract_video_id_from_url(&q) {
+                            let video = youtube_client_lib::Video::new(
+                                vid_id.clone(),
+                                format!("YouTube Video ({vid_id})"),
+                                "",
+                                "",
+                                format!("https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"),
+                                "",
+                            );
+                            action = PendingAction::LoadVideoDetails { video };
+                        } else {
+                            action = PendingAction::Search {
+                                query: q,
+                                filter: Some(self.search_filter_state.to_search_filter()),
+                            };
+                        }
+                    }
+                    if ui
+                        .button("⚡ Cmd")
+                        .on_hover_text("Open Command Palette (Ctrl+K)")
+                        .clicked()
+                    {
+                        self.command_palette_open = true;
+                        self.command_palette_query.clear();
                     }
                 });
                 ui.add_space(5.0);
@@ -899,6 +1244,137 @@ impl eframe::App for YoutubeGuiApp {
                 }
             }
         });
+
+        if self.command_palette_open && !is_login {
+            let mut keep_open = true;
+            egui::Window::new("⚡ Command Palette (Ctrl+K)")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
+                .default_width(460.0)
+                .open(&mut keep_open)
+                .show(ctx, |ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.command_palette_query)
+                            .hint_text(
+                                "Type a view, channel, playlist, or paste any YouTube URL...",
+                            )
+                            .desired_width(440.0),
+                    );
+                    resp.request_focus();
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.command_palette_open = false;
+                    }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    let q = self.command_palette_query.trim().to_string();
+                    let q_lower = q.to_lowercase();
+
+                    // Direct YouTube URL / Video ID quick actions (0 quota)
+                    if let Some(vid_id) = youtube_client_lib::extract_video_id_from_url(&q) {
+                        ui.label(
+                            egui::RichText::new(format!("🎬 Detected Video ID: {vid_id}"))
+                                .strong()
+                                .color(egui::Color32::from_rgb(130, 220, 170)),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button("📄 Open Details").clicked() {
+                                let video = youtube_client_lib::Video::new(
+                                    vid_id.clone(),
+                                    format!("YouTube Video ({vid_id})"),
+                                    "",
+                                    "",
+                                    format!("https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"),
+                                    "",
+                                );
+                                action = PendingAction::LoadVideoDetails { video };
+                                self.command_palette_open = false;
+                            }
+                            if ui.button("▶ Stream in MPV").clicked() {
+                                action = PendingAction::StreamVideo {
+                                    video_id: vid_id.clone(),
+                                    start_secs: None,
+                                };
+                                self.command_palette_open = false;
+                            }
+                            if ui.button("🎧 Listen Audio").clicked() {
+                                action = PendingAction::StreamAudioDirect {
+                                    video_id: vid_id.clone(),
+                                    title: format!("YouTube Video ({vid_id})"),
+                                    start_secs: None,
+                                };
+                                self.command_palette_open = false;
+                            }
+                        });
+                        ui.separator();
+                    }
+
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            // Quick navigation commands
+                            let nav_items = [
+                                ("📺 Go to Subscriptions", PendingAction::GoToSubscriptions),
+                                ("🆕 Go to New Videos Feed", PendingAction::GoToNewVideos),
+                                ("📂 Go to Playlists", PendingAction::LoadPlaylists),
+                                ("📁 Go to Offline Library", PendingAction::GoToLibrary),
+                                ("⏱ Go to Watch History", PendingAction::GoToHistory),
+                                ("⚙ Go to Settings", PendingAction::GoToSettings),
+                                ("📋 Toggle Up Next Queue", PendingAction::ToggleQueueDrawer),
+                            ];
+                            for (label, act) in nav_items {
+                                if q_lower.is_empty() || label.to_lowercase().contains(&q_lower) {
+                                    if ui.selectable_label(false, label).clicked() {
+                                        action = act;
+                                        self.command_palette_open = false;
+                                    }
+                                }
+                            }
+
+                            // Matching subscribed channels
+                            if !q_lower.is_empty() {
+                                let matching_subs: Vec<youtube_client_lib::Subscription> = {
+                                    let s = lock_state(&self.state);
+                                    match &s.subscriptions {
+                                        Some(Ok(subs)) => subs
+                                            .iter()
+                                            .filter(|c| c.title.to_lowercase().contains(&q_lower))
+                                            .take(8)
+                                            .cloned()
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    }
+                                };
+                                if !matching_subs.is_empty() {
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new("Channels")
+                                            .small()
+                                            .color(egui::Color32::GRAY),
+                                    );
+                                    for sub in matching_subs {
+                                        if ui
+                                            .selectable_label(false, format!("👤 {}", sub.title))
+                                            .clicked()
+                                        {
+                                            action = PendingAction::LoadChannel {
+                                                id: sub.channel_id,
+                                                title: sub.title,
+                                                description: sub.description,
+                                            };
+                                            self.command_palette_open = false;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                });
+            if !keep_open {
+                self.command_palette_open = false;
+            }
+        }
 
         dispatch_pending_action(action, &self.state, &self.audio_tx, ctx);
     }

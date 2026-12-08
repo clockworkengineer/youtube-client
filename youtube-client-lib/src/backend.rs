@@ -11,6 +11,8 @@ use std::sync::Arc;
 use crate::client::YoutubeClient;
 use crate::download::DownloadOptions;
 use crate::error::Result;
+use crate::local_backend::LocalPrivacyBackend;
+use crate::local_store::LocalProfileStore;
 use crate::models::{
     ChannelDetails, Comment, Page, Playlist, SearchFilter, Subscription, Video, VideoDetails,
 };
@@ -24,6 +26,8 @@ use crate::traits::{
 pub enum YoutubeBackend {
     /// Live Google YouTube Data API v3 client.
     Live(Arc<YoutubeClient>),
+    /// Zero-account, zero-quota local privacy backend (RSS + local store + yt-dlp/Invidious).
+    Local(Arc<LocalPrivacyBackend>),
     /// In-memory mock client for unit testing and offline execution.
     Mock(MockYoutubeClient),
 }
@@ -39,6 +43,11 @@ impl YoutubeBackend {
         Self::Live(client)
     }
 
+    /// Create a backend wrapping a zero-quota local privacy backend.
+    pub fn local(backend: LocalPrivacyBackend) -> Self {
+        Self::Local(Arc::new(backend))
+    }
+
     /// Create a backend wrapping an in-memory mock.
     pub fn mock(mock: MockYoutubeClient) -> Self {
         Self::Mock(mock)
@@ -49,6 +58,19 @@ impl YoutubeBackend {
         matches!(self, Self::Mock(_))
     }
 
+    /// Returns `true` if this backend is running in account-free Local Privacy Mode.
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
+    /// Access the underlying [`LocalProfileStore`] if running in Local Privacy Mode.
+    pub fn local_store(&self) -> Option<&LocalProfileStore> {
+        match self {
+            Self::Local(l) => Some(l.store()),
+            _ => None,
+        }
+    }
+
     /// List a page of subscriptions.
     pub async fn list_subscriptions_page(
         &self,
@@ -57,6 +79,25 @@ impl YoutubeBackend {
     ) -> Result<Page<Subscription>> {
         match self {
             Self::Live(c) => c.list_subscriptions_page(max_results, page_token).await,
+            Self::Local(l) => {
+                let all = l.store().list_subscriptions(None);
+                let offset: usize = page_token
+                    .and_then(|t| t.strip_prefix("offset_"))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let end = (offset + max_results as usize).min(all.len());
+                let items = if offset < all.len() {
+                    all[offset..end].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let next_token = if end < all.len() {
+                    Some(format!("offset_{end}"))
+                } else {
+                    None
+                };
+                Ok(Page::new(items, next_token))
+            }
             Self::Mock(m) => {
                 let all = m.subscriptions.lock().unwrap();
                 let offset: usize = page_token
@@ -105,6 +146,10 @@ impl YoutubeBackend {
             Self::Live(c) => {
                 c.list_videos_page(channel_id, max_results, page_token)
                     .await
+            }
+            Self::Local(l) => {
+                let items = l.list_videos(channel_id, max_results).await?;
+                Ok(Page::new(items, None))
             }
             Self::Mock(m) => {
                 let vids = m.videos_by_channel.lock().unwrap();
@@ -158,6 +203,12 @@ impl YoutubeBackend {
                 c.search_videos_page_with_filter(query, max_results, page_token, filter)
                     .await
             }
+            Self::Local(l) => {
+                let items = l
+                    .search_videos_with_filter(query, max_results, filter)
+                    .await?;
+                Ok(Page::new(items, None))
+            }
             Self::Mock(m) => {
                 let items = m
                     .search_videos_with_filter(query, max_results, filter)
@@ -200,6 +251,10 @@ impl YoutubeBackend {
     ) -> Result<Page<Playlist>> {
         match self {
             Self::Live(c) => c.list_playlists_page(max_results, page_token).await,
+            Self::Local(l) => {
+                let items = l.list_playlists(max_results).await?;
+                Ok(Page::new(items, None))
+            }
             Self::Mock(m) => {
                 let items = m.list_playlists(max_results).await?;
                 Ok(Page::new(items, None))
@@ -223,6 +278,10 @@ impl YoutubeBackend {
             Self::Live(c) => {
                 c.list_playlist_videos_page(playlist_id, max_results, page_token)
                     .await
+            }
+            Self::Local(l) => {
+                let items = l.list_playlist_videos(playlist_id, max_results).await?;
+                Ok(Page::new(items, None))
             }
             Self::Mock(m) => {
                 let items = m.list_playlist_videos(playlist_id, max_results).await?;
@@ -298,6 +357,7 @@ impl YoutubeBackend {
     pub async fn get_channel_details(&self, channel_id: &str) -> Result<ChannelDetails> {
         match self {
             Self::Live(c) => c.get_channel_details(channel_id).await,
+            Self::Local(l) => l.get_channel_details(channel_id).await,
             Self::Mock(m) => m.get_channel_details(channel_id).await,
         }
     }
@@ -321,6 +381,10 @@ impl YoutubeBackend {
         match self {
             Self::Live(c) => {
                 c.download_video_with_options(video_id, output_path, options, progress_callback)
+                    .await
+            }
+            Self::Local(l) => {
+                l.download_video_with_options(video_id, output_path, options, progress_callback)
                     .await
             }
             Self::Mock(m) => {
@@ -447,6 +511,7 @@ impl MediaDownloader for YoutubeBackend {
     ) -> Result<()> {
         match self {
             Self::Live(c) => c.download_media(video_id, output_path, progress_cb).await,
+            Self::Local(l) => l.download_media(video_id, output_path, progress_cb).await,
             Self::Mock(m) => m.download_media(video_id, output_path, progress_cb).await,
         }
     }
@@ -456,6 +521,7 @@ impl VideoService for YoutubeBackend {
     async fn list_videos(&self, channel_id: &str, max_results: u32) -> Result<Vec<Video>> {
         match self {
             Self::Live(c) => c.list_videos(channel_id, max_results).await,
+            Self::Local(l) => l.list_videos(channel_id, max_results).await,
             Self::Mock(m) => m.list_videos(channel_id, max_results).await,
         }
     }
@@ -463,6 +529,7 @@ impl VideoService for YoutubeBackend {
     async fn search_videos(&self, query: &str, max_results: u32) -> Result<Vec<Video>> {
         match self {
             Self::Live(c) => c.search_videos(query, max_results).await,
+            Self::Local(l) => l.search_videos(query, max_results).await,
             Self::Mock(m) => m.search_videos(query, max_results).await,
         }
     }
@@ -478,6 +545,10 @@ impl VideoService for YoutubeBackend {
                 c.search_videos_with_filter(query, max_results, filter)
                     .await
             }
+            Self::Local(l) => {
+                l.search_videos_with_filter(query, max_results, filter)
+                    .await
+            }
             Self::Mock(m) => {
                 m.search_videos_with_filter(query, max_results, filter)
                     .await
@@ -488,6 +559,7 @@ impl VideoService for YoutubeBackend {
     async fn rate_video(&self, video_id: &str, rating: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.rate_video(video_id, rating).await,
+            Self::Local(l) => l.rate_video(video_id, rating).await,
             Self::Mock(m) => m.rate_video(video_id, rating).await,
         }
     }
@@ -495,6 +567,7 @@ impl VideoService for YoutubeBackend {
     async fn fetch_video_details(&self, video_id: &str) -> Result<VideoDetails> {
         match self {
             Self::Live(c) => c.fetch_video_details(video_id).await,
+            Self::Local(l) => l.fetch_video_details(video_id).await,
             Self::Mock(m) => m.fetch_video_details(video_id).await,
         }
     }
@@ -502,6 +575,7 @@ impl VideoService for YoutubeBackend {
     async fn get_videos_batch(&self, video_ids: &[&str]) -> Result<Vec<VideoDetails>> {
         match self {
             Self::Live(c) => c.get_videos_batch(video_ids).await,
+            Self::Local(l) => l.get_videos_batch(video_ids).await,
             Self::Mock(m) => m.get_videos_batch(video_ids).await,
         }
     }
@@ -511,6 +585,7 @@ impl SubscriptionService for YoutubeBackend {
     async fn list_subscriptions(&self, max_results: u32) -> Result<Vec<Subscription>> {
         match self {
             Self::Live(c) => c.list_subscriptions(max_results).await,
+            Self::Local(l) => l.list_subscriptions(max_results).await,
             Self::Mock(m) => m.list_subscriptions(max_results).await,
         }
     }
@@ -518,6 +593,7 @@ impl SubscriptionService for YoutubeBackend {
     async fn subscribe_to_channel(&self, channel_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.subscribe_to_channel(channel_id).await,
+            Self::Local(l) => l.subscribe_to_channel(channel_id).await,
             Self::Mock(m) => m.subscribe_to_channel(channel_id).await,
         }
     }
@@ -525,6 +601,7 @@ impl SubscriptionService for YoutubeBackend {
     async fn unsubscribe_from_channel(&self, subscription_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.unsubscribe_from_channel(subscription_id).await,
+            Self::Local(l) => l.unsubscribe_from_channel(subscription_id).await,
             Self::Mock(m) => m.unsubscribe_from_channel(subscription_id).await,
         }
     }
@@ -534,6 +611,7 @@ impl PlaylistService for YoutubeBackend {
     async fn list_playlists(&self, max_results: u32) -> Result<Vec<Playlist>> {
         match self {
             Self::Live(c) => c.list_playlists(max_results).await,
+            Self::Local(l) => l.list_playlists(max_results).await,
             Self::Mock(m) => m.list_playlists(max_results).await,
         }
     }
@@ -545,6 +623,7 @@ impl PlaylistService for YoutubeBackend {
     ) -> Result<Vec<Video>> {
         match self {
             Self::Live(c) => c.list_playlist_videos(playlist_id, max_results).await,
+            Self::Local(l) => l.list_playlist_videos(playlist_id, max_results).await,
             Self::Mock(m) => m.list_playlist_videos(playlist_id, max_results).await,
         }
     }
@@ -552,6 +631,7 @@ impl PlaylistService for YoutubeBackend {
     async fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.add_to_playlist(playlist_id, video_id).await,
+            Self::Local(l) => l.add_to_playlist(playlist_id, video_id).await,
             Self::Mock(m) => m.add_to_playlist(playlist_id, video_id).await,
         }
     }
@@ -559,6 +639,7 @@ impl PlaylistService for YoutubeBackend {
     async fn remove_from_playlist(&self, playlist_item_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.remove_from_playlist(playlist_item_id).await,
+            Self::Local(l) => l.remove_from_playlist(playlist_item_id).await,
             Self::Mock(m) => m.remove_from_playlist(playlist_item_id).await,
         }
     }
@@ -566,6 +647,7 @@ impl PlaylistService for YoutubeBackend {
     async fn create_playlist(&self, title: &str, description: Option<&str>) -> Result<Playlist> {
         match self {
             Self::Live(c) => c.create_playlist(title, description).await,
+            Self::Local(l) => l.create_playlist(title, description).await,
             Self::Mock(m) => m.create_playlist(title, description).await,
         }
     }
@@ -578,6 +660,7 @@ impl PlaylistService for YoutubeBackend {
     ) -> Result<Playlist> {
         match self {
             Self::Live(c) => c.update_playlist(playlist_id, title, description).await,
+            Self::Local(l) => l.update_playlist(playlist_id, title, description).await,
             Self::Mock(m) => m.update_playlist(playlist_id, title, description).await,
         }
     }
@@ -585,6 +668,7 @@ impl PlaylistService for YoutubeBackend {
     async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
         match self {
             Self::Live(c) => c.delete_playlist(playlist_id).await,
+            Self::Local(l) => l.delete_playlist(playlist_id).await,
             Self::Mock(m) => m.delete_playlist(playlist_id).await,
         }
     }
@@ -594,6 +678,7 @@ impl CommentService for YoutubeBackend {
     async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         match self {
             Self::Live(c) => c.fetch_comments(video_id).await,
+            Self::Local(l) => l.fetch_comments(video_id).await,
             Self::Mock(m) => m.fetch_comments(video_id).await,
         }
     }
@@ -609,6 +694,10 @@ impl CommentService for YoutubeBackend {
                 c.fetch_comments_page(video_id, max_results, page_token)
                     .await
             }
+            Self::Local(l) => {
+                l.fetch_comments_page(video_id, max_results, page_token)
+                    .await
+            }
             Self::Mock(m) => {
                 m.fetch_comments_page(video_id, max_results, page_token)
                     .await
@@ -619,6 +708,7 @@ impl CommentService for YoutubeBackend {
     async fn post_comment(&self, video_id: &str, text: &str) -> Result<Comment> {
         match self {
             Self::Live(c) => c.post_comment(video_id, text).await,
+            Self::Local(l) => l.post_comment(video_id, text).await,
             Self::Mock(m) => m.post_comment(video_id, text).await,
         }
     }

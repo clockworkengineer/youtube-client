@@ -107,6 +107,10 @@ fn test_playback_positions_persistence() {
             position_secs: 142.5,
             duration_secs: 212.0,
             updated_at: 1720000000,
+            title: Some("Never Gonna Give You Up".to_string()),
+            channel_title: Some("Rick Astley".to_string()),
+            channel_id: Some("UCuAXFkgsw1L7xaCfnd5JJOw".to_string()),
+            thumbnail_url: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".to_string()),
         },
     );
 
@@ -193,6 +197,7 @@ fn test_watch_history_helpers() {
             position_secs: 10.0,
             duration_secs: 100.0,
             updated_at: 1000,
+            ..Default::default()
         },
     );
     map.insert(
@@ -201,6 +206,7 @@ fn test_watch_history_helpers() {
             position_secs: 50.0,
             duration_secs: 100.0,
             updated_at: 2000,
+            ..Default::default()
         },
     );
 
@@ -296,4 +302,27 @@ fn test_scan_downloads_depth_bound() {
     // Deeper than MAX_SCAN_DEPTH must be ignored
     let too_deep_id = format!("{:011}", MAX_SCAN_DEPTH + 1);
     assert!(!map.contains_key(&too_deep_id));
+}
+
+#[test]
+fn test_extract_video_id_from_url() {
+    use youtube_client_lib::utils::extract_video_id_from_url;
+
+    assert_eq!(
+        extract_video_id_from_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(
+        extract_video_id_from_url("https://youtu.be/dQw4w9WgXcQ?si=abc"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(
+        extract_video_id_from_url("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(
+        extract_video_id_from_url("dQw4w9WgXcQ"),
+        Some("dQw4w9WgXcQ".to_string())
+    );
+    assert_eq!(extract_video_id_from_url("rust async tutorial"), None);
 }

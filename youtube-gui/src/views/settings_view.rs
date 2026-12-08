@@ -12,6 +12,17 @@ pub struct SettingsFormState {
     pub preferred_audio_bitrate: String,
     pub sponsorblock_enabled: bool,
     pub sponsorblock_categories: Vec<String>,
+    pub local_mode: bool,
+    pub invidious_instance: String,
+    pub hide_shorts: bool,
+    pub dearrow_enabled: bool,
+    pub distraction_free_mode: bool,
+    pub blocked_keywords_input: String,
+    pub embed_subtitles: bool,
+    pub embed_metadata: bool,
+    pub sponsorblock_remove_downloads: bool,
+    pub proxy_url: String,
+    pub theme: String,
 }
 
 impl Default for SettingsFormState {
@@ -37,6 +48,17 @@ impl Default for SettingsFormState {
                 .unwrap_or_else(|| "320".to_string()),
             sponsorblock_enabled: config.sponsorblock_enabled.unwrap_or(true),
             sponsorblock_categories: config.sponsorblock_categories.unwrap_or(default_cats),
+            local_mode: config.local_mode.unwrap_or(false),
+            invidious_instance: config.invidious_instance.unwrap_or_default(),
+            hide_shorts: config.hide_shorts.unwrap_or(false),
+            dearrow_enabled: config.dearrow_enabled.unwrap_or(true),
+            distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
+            blocked_keywords_input: config.blocked_keywords.unwrap_or_default().join(", "),
+            embed_subtitles: config.embed_subtitles.unwrap_or(false),
+            embed_metadata: config.embed_metadata.unwrap_or(true),
+            sponsorblock_remove_downloads: config.sponsorblock_remove_downloads.unwrap_or(false),
+            proxy_url: config.proxy_url.unwrap_or_default(),
+            theme: config.theme.unwrap_or_else(|| "dark".to_string()),
         }
     }
 }
@@ -54,6 +76,17 @@ impl SettingsFormState {
             .iter()
             .map(|s| s.to_string())
             .collect();
+        self.local_mode = false;
+        self.invidious_instance.clear();
+        self.hide_shorts = false;
+        self.dearrow_enabled = true;
+        self.distraction_free_mode = false;
+        self.blocked_keywords_input.clear();
+        self.embed_subtitles = false;
+        self.embed_metadata = true;
+        self.sponsorblock_remove_downloads = false;
+        self.proxy_url.clear();
+        self.theme = "dark".to_string();
     }
 }
 
@@ -99,6 +132,81 @@ pub fn render_settings_view(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.group(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("🎨 Appearance & Theme").strong().size(15.0));
+                        help_badge(
+                            ui,
+                            "Choose your preferred color palette. Click Save Settings (Ctrl+S) to apply immediately.",
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Theme Preset:");
+                        for (id, label) in [
+                            ("dark", "🌑 Dark (Default)"),
+                            ("light", "☀ Light"),
+                            ("oled", "⬛ OLED Black"),
+                            ("catppuccin", "🐱 Catppuccin Mocha"),
+                        ] {
+                            if ui
+                                .selectable_label(form_state.theme == id, label)
+                                .clicked()
+                            {
+                                form_state.theme = id.to_string();
+                            }
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(12.0);
+
+            ui.group(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("🩺 System Dependencies Health")
+                                .strong()
+                                .size(15.0),
+                        );
+                        help_badge(
+                            ui,
+                            "Checks PATH for external media tools used for streaming, downloading, and audio extraction.",
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let tools = [
+                            ("yt-dlp", &state.dep_health.yt_dlp, "Required for downloads & Local Mode"),
+                            ("ffmpeg", &state.dep_health.ffmpeg, "Required for MP3 extraction & merging"),
+                            ("mpv", &state.dep_health.mpv, "Recommended player (SponsorBlock + IPC)"),
+                            ("vlc", &state.dep_health.vlc, "Optional fallback media player"),
+                        ];
+                        for (name, path_opt, desc) in tools {
+                            let (badge, color, tip) = match path_opt {
+                                Some(p) => (
+                                    format!("✔ {name}"),
+                                    egui::Color32::from_rgb(100, 225, 130),
+                                    format!("{desc}\nDetected: {}", p.display()),
+                                ),
+                                None => (
+                                    format!("⚠ {name} (missing)"),
+                                    egui::Color32::from_rgb(245, 185, 85),
+                                    format!("{desc}\nNot found in PATH"),
+                                ),
+                            };
+                            ui.label(egui::RichText::new(badge).color(color).strong())
+                                .on_hover_text(tip);
+                            ui.add_space(10.0);
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(12.0);
+
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -237,6 +345,20 @@ pub fn render_settings_view(
                             }
                         }
                     });
+
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut form_state.embed_subtitles,
+                        "Embed English subtitles (--embed-subs) in downloaded videos",
+                    );
+                    ui.checkbox(
+                        &mut form_state.embed_metadata,
+                        "Embed metadata, chapters & cover thumbnail in downloads",
+                    );
+                    ui.checkbox(
+                        &mut form_state.sponsorblock_remove_downloads,
+                        "Permanently cut SponsorBlock segments out of downloaded files",
+                    );
                 });
             });
 
@@ -308,6 +430,68 @@ pub fn render_settings_view(
                             }
                         });
                     }
+                });
+            });
+
+            ui.add_space(12.0);
+
+            ui.group(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("🛡 Privacy, Local Mode & Feed Filters")
+                                .strong()
+                                .size(15.0),
+                        );
+                        help_badge(
+                            ui,
+                            "Local Privacy Mode stores subscriptions, groups, and Watch Later playlists locally and fetches feeds via RSS + yt-dlp/Invidious with zero Google API quota.",
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.checkbox(
+                        &mut form_state.local_mode,
+                        "Account-Free Local Privacy Mode (0 Google OAuth / 0 API quota)",
+                    );
+                    ui.checkbox(
+                        &mut form_state.hide_shorts,
+                        "Hide YouTube Shorts (#shorts) from New Videos & Search",
+                    );
+                    ui.checkbox(
+                        &mut form_state.dearrow_enabled,
+                        "Enable DeArrow anti-clickbait titles (crowdsourced clean titles)",
+                    );
+                    ui.checkbox(
+                        &mut form_state.distraction_free_mode,
+                        "Distraction-Free Mode (hide comments & engagement counters in Video Details)",
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Blocked Keywords (comma-separated):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.blocked_keywords_input)
+                                .hint_text("e.g. clickbait, spoilers, drama")
+                                .desired_width(260.0),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Invidious Instance URL (optional):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.invidious_instance)
+                                .hint_text("e.g. https://inv.nadeko.net (blank = yt-dlp fallback)")
+                                .desired_width(280.0),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("HTTP / SOCKS5 Proxy (optional):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.proxy_url)
+                                .hint_text("e.g. socks5://127.0.0.1:9050")
+                                .desired_width(280.0),
+                        );
+                    });
                 });
             });
 
@@ -640,6 +824,25 @@ fn build_save_settings_action(form_state: &SettingsFormState) -> PendingAction {
         Some(form_state.preferred_audio_bitrate.trim().to_string())
     };
 
+    let invidious = if form_state.invidious_instance.trim().is_empty() {
+        None
+    } else {
+        Some(form_state.invidious_instance.trim().to_string())
+    };
+
+    let blocked_keywords: Vec<String> = form_state
+        .blocked_keywords_input
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let proxy_url = if form_state.proxy_url.trim().is_empty() {
+        None
+    } else {
+        Some(form_state.proxy_url.trim().to_string())
+    };
+
     PendingAction::SaveSettings {
         player_path: player,
         downloads_dir: dir,
@@ -648,5 +851,16 @@ fn build_save_settings_action(form_state: &SettingsFormState) -> PendingAction {
         preferred_audio_bitrate: bitrate,
         sponsorblock_enabled: form_state.sponsorblock_enabled,
         sponsorblock_categories: form_state.sponsorblock_categories.clone(),
+        local_mode: form_state.local_mode,
+        invidious_instance: invidious,
+        hide_shorts: form_state.hide_shorts,
+        dearrow_enabled: form_state.dearrow_enabled,
+        distraction_free_mode: form_state.distraction_free_mode,
+        blocked_keywords,
+        embed_subtitles: form_state.embed_subtitles,
+        embed_metadata: form_state.embed_metadata,
+        sponsorblock_remove_downloads: form_state.sponsorblock_remove_downloads,
+        proxy_url,
+        theme: form_state.theme.clone(),
     }
 }

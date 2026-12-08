@@ -37,6 +37,10 @@ pub struct Cli {
     #[arg(long, env = "YOUTUBE_API_KEY")]
     pub api_key: Option<String>,
 
+    /// Run in account-free Local Privacy Mode (zero Google OAuth / zero YouTube Data API quota)
+    #[arg(long, env = "YOUTUBE_LOCAL_MODE", default_value_t = false)]
+    pub local: bool,
+
     /// Path to client log file for subprocess and media trace output
     #[arg(short, long, env = "YOUTUBE_CLIENT_LOG_FILE")]
     pub log_file: Option<PathBuf>,
@@ -396,6 +400,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         client_id: cli.client_id,
         client_secret: cli.client_secret,
         api_key: cli.api_key,
+        local_mode: cli.local,
         config: cli.config,
         token_cache: cli.token_cache,
         log_file: cli.log_file,

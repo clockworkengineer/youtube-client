@@ -73,6 +73,28 @@ impl std::ops::Deref for DownloadProgress {
 }
 
 impl DownloadProgress {
+    /// Format a rich human-readable progress string including speed and ETA when available.
+    pub fn format_rich_status(&self) -> String {
+        if let Some(pct) = self.percent {
+            let mut out = format!("{pct:.1}%");
+            if let Some(speed) = self.speed_bytes_per_sec {
+                if speed >= 1_048_576 {
+                    out.push_str(&format!(" • {:.1} MB/s", speed as f64 / 1_048_576.0));
+                } else if speed >= 1_024 {
+                    out.push_str(&format!(" • {:.0} KB/s", speed as f64 / 1_024.0));
+                }
+            }
+            if let Some(eta) = self.eta_seconds {
+                let m = eta / 60;
+                let s = eta % 60;
+                out.push_str(&format!(" • ETA {m:02}:{s:02}"));
+            }
+            out
+        } else {
+            self.raw_message.clone()
+        }
+    }
+
     /// Construct a progress snapshot for the initial startup phase.
     pub fn starting(msg: impl Into<String>) -> Self {
         let raw = msg.into();
@@ -370,6 +392,16 @@ pub struct DownloadOptions {
     pub cancellation_token: Option<tokio_util::sync::CancellationToken>,
     pub resolution: Option<VideoResolution>,
     pub audio_bitrate: Option<AudioBitrate>,
+    /// Embed available English subtitles (`--embed-subs --sub-langs en.*`).
+    pub embed_subtitles: bool,
+    /// Embed metadata, chapters, and thumbnail (`--embed-metadata --embed-chapters --embed-thumbnail`).
+    pub embed_metadata: bool,
+    /// Mark SponsorBlock segments as chapters in the output file (`--sponsorblock-mark all`).
+    pub sponsorblock_mark: bool,
+    /// Comma-separated SponsorBlock categories to cut out permanently (`--sponsorblock-remove <cats>`).
+    pub sponsorblock_remove: Option<String>,
+    /// Optional HTTP/SOCKS5 proxy URL (`--proxy <url>`).
+    pub proxy: Option<String>,
 }
 
 impl Default for DownloadOptions {
@@ -384,6 +416,11 @@ impl Default for DownloadOptions {
             cancellation_token: None,
             resolution: None,
             audio_bitrate: None,
+            embed_subtitles: false,
+            embed_metadata: false,
+            sponsorblock_mark: false,
+            sponsorblock_remove: None,
+            proxy: None,
         }
     }
 }
@@ -454,6 +491,70 @@ impl DownloadOptions {
     pub fn with_cancellation_token(mut self, token: tokio_util::sync::CancellationToken) -> Self {
         self.cancellation_token = Some(token);
         self
+    }
+
+    /// Enable embedding English subtitles into downloaded videos.
+    pub fn with_embed_subtitles(mut self, enabled: bool) -> Self {
+        self.embed_subtitles = enabled;
+        self
+    }
+
+    /// Enable embedding metadata, chapters, and cover thumbnail.
+    pub fn with_embed_metadata(mut self, enabled: bool) -> Self {
+        self.embed_metadata = enabled;
+        self
+    }
+
+    /// Enable marking SponsorBlock segments as chapters.
+    pub fn with_sponsorblock_mark(mut self, enabled: bool) -> Self {
+        self.sponsorblock_mark = enabled;
+        self
+    }
+
+    /// Permanently remove specified SponsorBlock categories (e.g. `"sponsor,selfpromo"`).
+    pub fn with_sponsorblock_remove(mut self, categories: impl Into<String>) -> Self {
+        let trimmed = categories.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.sponsorblock_remove = Some(trimmed);
+        }
+        self
+    }
+
+    /// Set an HTTP/SOCKS5 proxy URL for yt-dlp.
+    pub fn with_proxy(mut self, proxy: impl Into<String>) -> Self {
+        let trimmed = proxy.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.proxy = Some(trimmed);
+        }
+        self
+    }
+
+    /// Build the post-processing & proxy CLI arguments derived from these options.
+    pub fn post_processing_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.embed_subtitles {
+            args.push("--embed-subs".to_string());
+            args.push("--sub-langs".to_string());
+            args.push("en.*".to_string());
+        }
+        if self.embed_metadata {
+            args.push("--embed-metadata".to_string());
+            args.push("--embed-chapters".to_string());
+            args.push("--embed-thumbnail".to_string());
+        }
+        if self.sponsorblock_mark {
+            args.push("--sponsorblock-mark".to_string());
+            args.push("all".to_string());
+        }
+        if let Some(ref cats) = self.sponsorblock_remove {
+            args.push("--sponsorblock-remove".to_string());
+            args.push(cats.clone());
+        }
+        if let Some(ref proxy) = self.proxy {
+            args.push("--proxy".to_string());
+            args.push(proxy.clone());
+        }
+        args
     }
 }
 
@@ -548,6 +649,10 @@ where
                     .arg("bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b");
             }
         }
+    }
+
+    for arg in options.post_processing_args() {
+        cmd.arg(arg);
     }
 
     for arg in &options.additional_args {
@@ -798,6 +903,9 @@ mod tests {
         assert_eq!(prog.percent, Some(45.2));
         assert!(prog.total_bytes.is_some());
         assert!(prog.speed_bytes_per_sec.is_some());
+        let rich = prog.format_rich_status();
+        assert!(rich.contains("45.2%"));
+        assert!(rich.contains("ETA 01:23"));
         assert_eq!(prog.eta_seconds, Some(83));
         assert_eq!(prog.raw_message, "Downloading: 45.2%");
 
@@ -808,5 +916,20 @@ mod tests {
         let audio_line = "[ExtractAudio] Destination: song.mp3";
         let audio_prog = DownloadProgress::parse_line(audio_line).expect("should parse extract");
         assert_eq!(audio_prog.stage, DownloadStage::ExtractingAudio);
+    }
+
+    #[test]
+    fn test_download_options_post_processing_args() {
+        let opts = DownloadOptions::default()
+            .with_embed_subtitles(true)
+            .with_embed_metadata(true)
+            .with_sponsorblock_remove("sponsor,selfpromo")
+            .with_proxy("socks5://127.0.0.1:9050");
+        let args = opts.post_processing_args();
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
+        assert!(args.contains(&"--sponsorblock-remove".to_string()));
+        assert!(args.contains(&"sponsor,selfpromo".to_string()));
+        assert!(args.contains(&"--proxy".to_string()));
     }
 }

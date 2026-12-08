@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use youtube_client_lib::{
-    InteractiveFlowDelegate, MockYoutubeClient, YoutubeBackend, YoutubeClientBuilder,
+    InteractiveFlowDelegate, LocalPrivacyBackend, MockYoutubeClient, YoutubeBackend,
+    YoutubeClientBuilder,
 };
 
 /// Execution context passed to CLI subcommands.
@@ -9,6 +10,7 @@ pub struct CliContext {
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub api_key: Option<String>,
+    pub local_mode: bool,
     pub config: PathBuf,
     pub token_cache: PathBuf,
     pub log_file: Option<PathBuf>,
@@ -26,10 +28,17 @@ impl CliContext {
         }
     }
 
-    /// Obtain an interchangeable `YoutubeBackend` (either Live Google API client or Mock).
+    /// Obtain an interchangeable `YoutubeBackend` (Local Privacy Mode, Live Google API client, or Mock).
     pub async fn get_client(&self) -> anyhow::Result<YoutubeBackend> {
         if let Some(ref mock) = self.mock_client {
             return Ok(YoutubeBackend::mock(mock.clone()));
+        }
+
+        let cfg_local = youtube_client_lib::load_config_from_file_or_default(&self.config)
+            .local_mode
+            .unwrap_or(false);
+        if self.local_mode || cfg_local {
+            return Ok(YoutubeBackend::local(LocalPrivacyBackend::load_default()));
         }
 
         let mut builder = YoutubeClientBuilder::new()

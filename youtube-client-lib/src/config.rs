@@ -40,6 +40,28 @@ pub struct Config {
     pub sponsorblock_enabled: Option<bool>,
     /// Active SponsorBlock categories to skip (e.g. ["sponsor", "intro", "outro", "selfpromo", "interaction"])
     pub sponsorblock_categories: Option<Vec<String>>,
+    /// Run in account-free Local Privacy Mode (zero Google OAuth / zero YouTube Data API quota)
+    pub local_mode: Option<bool>,
+    /// Optional Invidious instance base URL for zero-quota search & comments (e.g. "https://inv.nadeko.net")
+    pub invidious_instance: Option<String>,
+    /// Hide YouTube Shorts from feeds and search results
+    pub hide_shorts: Option<bool>,
+    /// Enable DeArrow community clickbait-free titles
+    pub dearrow_enabled: Option<bool>,
+    /// Enable Distraction-Free Mode (hides comments and engagement counters)
+    pub distraction_free_mode: Option<bool>,
+    /// Comma-separated or list of blocked keywords for feed filtering
+    pub blocked_keywords: Option<Vec<String>>,
+    /// Embed English subtitles into downloaded videos (`--embed-subs`)
+    pub embed_subtitles: Option<bool>,
+    /// Embed metadata, chapters, and thumbnail into downloaded files
+    pub embed_metadata: Option<bool>,
+    /// Permanently cut SponsorBlock segments out of downloaded files
+    pub sponsorblock_remove_downloads: Option<bool>,
+    /// Optional HTTP/SOCKS5 proxy URL
+    pub proxy_url: Option<String>,
+    /// GUI visual theme preset ("dark", "light", "oled", "catppuccin")
+    pub theme: Option<String>,
 }
 
 /// Resolve the path for the client log file.
@@ -293,6 +315,39 @@ pub fn load_config() -> Config {
         }
         if merged.sponsorblock_categories.is_none() {
             merged.sponsorblock_categories = global.sponsorblock_categories;
+        }
+        if merged.local_mode.is_none() {
+            merged.local_mode = global.local_mode;
+        }
+        if merged.invidious_instance.is_none() {
+            merged.invidious_instance = global.invidious_instance;
+        }
+        if merged.hide_shorts.is_none() {
+            merged.hide_shorts = global.hide_shorts;
+        }
+        if merged.dearrow_enabled.is_none() {
+            merged.dearrow_enabled = global.dearrow_enabled;
+        }
+        if merged.distraction_free_mode.is_none() {
+            merged.distraction_free_mode = global.distraction_free_mode;
+        }
+        if merged.blocked_keywords.is_none() {
+            merged.blocked_keywords = global.blocked_keywords;
+        }
+        if merged.embed_subtitles.is_none() {
+            merged.embed_subtitles = global.embed_subtitles;
+        }
+        if merged.embed_metadata.is_none() {
+            merged.embed_metadata = global.embed_metadata;
+        }
+        if merged.sponsorblock_remove_downloads.is_none() {
+            merged.sponsorblock_remove_downloads = global.sponsorblock_remove_downloads;
+        }
+        if merged.proxy_url.is_none() {
+            merged.proxy_url = global.proxy_url;
+        }
+        if merged.theme.is_none() {
+            merged.theme = global.theme;
         }
     }
     merged

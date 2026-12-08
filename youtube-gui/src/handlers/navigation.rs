@@ -1,8 +1,8 @@
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
-use crate::actions::spawn_fetch_new_videos;
-use crate::types::{AppState, PendingAction, View};
+use crate::actions::{spawn_fetch_new_videos, spawn_refresh_library};
+use crate::types::{AppState, PendingAction, View, lock_state};
 
 /// Handle GUI navigation and view routing actions (Single Responsibility Principle).
 pub fn handle_navigation_action(
@@ -12,18 +12,18 @@ pub fn handle_navigation_action(
 ) -> bool {
     match action {
         PendingAction::GoBack => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.go_back();
             true
         }
         PendingAction::GoToSubscriptions => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.navigate_clear_history(View::Subscriptions);
             true
         }
         PendingAction::GoToNewVideos => {
             let has_cache = {
-                let mut s_lock = state.lock().unwrap();
+                let mut s_lock = lock_state(state);
                 s_lock.navigate_clear_history(View::NewVideos);
                 s_lock.new_videos.is_some()
             };
@@ -33,22 +33,29 @@ pub fn handle_navigation_action(
             true
         }
         PendingAction::GoToSettings => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.navigate_clear_history(View::Settings);
             true
         }
         PendingAction::GoToAbout => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.navigate_clear_history(View::About);
             true
         }
         PendingAction::GoToLibrary => {
-            let mut s_lock = state.lock().unwrap();
-            s_lock.navigate_clear_history(View::Library);
+            {
+                let mut s_lock = lock_state(state);
+                s_lock.navigate_clear_history(View::Library);
+            }
+            spawn_refresh_library(state.clone(), ctx.clone());
+            true
+        }
+        PendingAction::RefreshLibrary => {
+            spawn_refresh_library(state.clone(), ctx.clone());
             true
         }
         PendingAction::GoToHistory => {
-            let mut s_lock = state.lock().unwrap();
+            let mut s_lock = lock_state(state);
             s_lock.navigate_clear_history(View::History);
             true
         }

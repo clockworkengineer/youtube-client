@@ -368,12 +368,13 @@ impl SubscriptionFormatRegistry {
         }
     }
 
-    /// Create a registry pre-loaded with standard supported formats (OPML, Takeout CSV, NewPipe JSON).
+    /// Create a registry pre-loaded with standard supported formats (OPML, Takeout CSV, NewPipe JSON, FreeTube DB/JSON).
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(OpmlFormat));
         registry.register(Arc::new(TakeoutCsvFormat));
         registry.register(Arc::new(NewPipeJsonFormat));
+        registry.register(Arc::new(FreeTubeDbFormat));
         registry
     }
 
@@ -418,7 +419,7 @@ impl SubscriptionFormatRegistry {
             }
         }
 
-        Err("Unrecognized subscription format. Supported formats: OPML XML, Google Takeout CSV, NewPipe JSON.".to_string())
+        Err("Unrecognized subscription format. Supported formats: OPML XML, Google Takeout CSV, NewPipe JSON, FreeTube DB/JSON.".to_string())
     }
 
     /// Import subscriptions directly from a file path using auto-detection.
@@ -426,6 +427,118 @@ impl SubscriptionFormatRegistry {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read file '{}': {e}", path.display()))?;
         self.import_auto_detect(&content, Some(path))
+    }
+}
+
+/// Strategy for FreeTube `profiles.db` (NDJSON) and FreeTube subscription JSON exports.
+#[derive(Clone, Debug, Default)]
+pub struct FreeTubeDbFormat;
+
+impl SubscriptionFormat for FreeTubeDbFormat {
+    fn id(&self) -> &'static str {
+        "freetube_db"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "FreeTube DB / JSON"
+    }
+
+    fn default_extension(&self) -> &'static str {
+        "db"
+    }
+
+    fn can_parse(&self, content: &str, path: Option<&Path>) -> bool {
+        if let Some(p) = path {
+            if let Some(ext) = p.extension() {
+                if ext.eq_ignore_ascii_case("db") {
+                    return true;
+                }
+            }
+        }
+        content.contains("\"subscriptions\"")
+            && (content.contains("\"id\"") || content.contains("\"bgColor\""))
+            && !content.contains("\"service_id\"")
+    }
+
+    fn parse(&self, content: &str) -> Result<Vec<SubscriptionImport>, String> {
+        let mut results = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        let mut extract_from_value = |val: &serde_json::Value| {
+            if let Some(arr) = val.get("subscriptions").and_then(|s| s.as_array()) {
+                for item in arr {
+                    let id: Option<String> = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            item.get("url")
+                                .and_then(|v| v.as_str())
+                                .and_then(extract_channel_id_from_url)
+                        })
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    if let Some(cid) = id {
+                        if seen.insert(cid.clone()) {
+                            let name = item
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&cid)
+                                .to_string();
+                            results.push(SubscriptionImport::new(cid, name));
+                        }
+                    }
+                }
+            } else if let Some(cid) = val.get("id").and_then(|v| v.as_str()) {
+                if cid.starts_with("UC") && seen.insert(cid.to_string()) {
+                    let name = val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(cid)
+                        .to_string();
+                    results.push(SubscriptionImport::new(cid, name));
+                }
+            }
+        };
+
+        // Try whole-document JSON first, then NDJSON line-by-line (FreeTube .db format)
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(content) {
+            extract_from_value(&doc);
+        } else {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    extract_from_value(&val);
+                }
+            }
+        }
+
+        if results.is_empty() {
+            Err("No valid FreeTube subscriptions found.".to_string())
+        } else {
+            Ok(results)
+        }
+    }
+
+    fn serialize(&self, subs: &[SubscriptionImport]) -> Result<String, String> {
+        let items: Vec<serde_json::Value> = subs
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.channel_id,
+                    "name": s.channel_title,
+                    "url": s.channel_url,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "name": "All Channels",
+            "subscriptions": items,
+        });
+        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
     }
 }
 
@@ -630,5 +743,12 @@ mod tests {
         let json_subs = registry.import_auto_detect(json_content, None).unwrap();
         assert_eq!(json_subs.len(), 1);
         assert_eq!(json_subs[0].channel_id, "UC_json");
+
+        // 4. FreeTube DB (NDJSON) detection
+        let ft_content = "{\"name\":\"All Channels\",\"bgColor\":\"#2196f3\",\"subscriptions\":[{\"id\":\"UC_freetube1\",\"name\":\"FreeTube Chan\"}]}\n";
+        let ft_subs = registry.import_auto_detect(ft_content, None).unwrap();
+        assert_eq!(ft_subs.len(), 1);
+        assert_eq!(ft_subs[0].channel_id, "UC_freetube1");
+        assert_eq!(ft_subs[0].channel_title, "FreeTube Chan");
     }
 }

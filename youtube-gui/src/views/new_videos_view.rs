@@ -2,7 +2,7 @@ use eframe::egui;
 use std::sync::{Arc, Mutex, mpsc::Sender};
 use youtube_client_lib::Video;
 
-use crate::types::{AppState, PendingAction, PlayerCommand};
+use crate::types::{AppState, PendingAction, PlayerCommand, lock_state};
 use crate::views::{draw_video_card_with_dismiss, render_error_banner};
 
 pub fn render_new_videos_view(
@@ -16,7 +16,7 @@ pub fn render_new_videos_view(
 ) -> Option<PendingAction> {
     let mut action = None;
     let has_undo = {
-        let s = state.lock().unwrap();
+        let s = lock_state(state);
         s.last_dismissed_video.is_some()
     };
     let has_videos = matches!(new_videos, Some(Ok(v)) if !v.is_empty());

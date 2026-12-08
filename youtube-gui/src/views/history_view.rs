@@ -99,10 +99,20 @@ pub fn render_history_view(
     let query_lower = view_state.search_query.trim().to_lowercase();
     let filtered: Vec<&(String, youtube_client_lib::utils::PlaybackProgress)> = entries
         .iter()
-        .filter(|(vid, _)| {
+        .filter(|(vid, prog)| {
             if query_lower.is_empty() {
                 true
             } else {
+                let meta_title = prog
+                    .title
+                    .as_deref()
+                    .map(|t| t.to_lowercase())
+                    .unwrap_or_default();
+                let meta_channel = prog
+                    .channel_title
+                    .as_deref()
+                    .map(|c| c.to_lowercase())
+                    .unwrap_or_default();
                 let local_title = match downloads.get(vid) {
                     Some(DownloadStatus::Finished(path)) => path
                         .file_stem()
@@ -110,7 +120,10 @@ pub fn render_history_view(
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                vid.to_lowercase().contains(&query_lower) || local_title.contains(&query_lower)
+                vid.to_lowercase().contains(&query_lower)
+                    || local_title.contains(&query_lower)
+                    || meta_title.contains(&query_lower)
+                    || meta_channel.contains(&query_lower)
             }
         })
         .collect();
@@ -153,7 +166,17 @@ pub fn render_history_view(
 
                         // Left column: Video details and progress bar
                         ui.vertical(|ui| {
-                            let title = if let Some(ref path) = local_path {
+                            let title = if let Some(ref t) = progress.title {
+                                if !t.trim().is_empty() {
+                                    t.clone()
+                                } else if let Some(ref path) = local_path {
+                                    path.file_stem()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| video_id.clone())
+                                } else {
+                                    format!("YouTube Video ({video_id})")
+                                }
+                            } else if let Some(ref path) = local_path {
                                 path.file_stem()
                                     .map(|s| s.to_string_lossy().to_string())
                                     .unwrap_or_else(|| video_id.clone())
@@ -167,6 +190,16 @@ pub fn render_history_view(
                                     .color(egui::Color32::WHITE),
                             )
                             .on_hover_text(format!("Video ID: {video_id}"));
+
+                            if let Some(ref ch) = progress.channel_title {
+                                if !ch.trim().is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(format!("👤 {ch}"))
+                                            .small()
+                                            .color(egui::Color32::LIGHT_GRAY),
+                                    );
+                                }
+                            }
 
                             let format_time = |secs: f32| -> String {
                                 let total = secs.max(0.0) as u32;

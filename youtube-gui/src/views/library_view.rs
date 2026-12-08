@@ -1,7 +1,7 @@
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use youtube_client_lib::utils::{DownloadedItem, scan_downloaded_items};
+use youtube_client_lib::utils::DownloadedItem;
 
 use crate::types::{AppState, PendingAction, lock_state};
 
@@ -26,12 +26,14 @@ pub fn render_library_view(
     view_state: &mut LibraryViewState,
 ) -> Option<PendingAction> {
     let mut action = None;
-    let (downloads_dir, playback_positions) = {
+    let (downloads_dir, playback_positions, all_items) = {
         let s = lock_state(state);
-        (s.downloads_dir.clone(), s.playback_positions.clone())
+        (
+            s.downloads_dir.clone(),
+            s.playback_positions.clone(),
+            s.library_items.clone(),
+        )
     };
-
-    let all_items = scan_downloaded_items(&downloads_dir);
     let total_bytes: u64 = all_items.iter().map(|i| i.size_bytes).sum();
     let total_size_str = format_file_size(total_bytes);
 
@@ -49,6 +51,13 @@ pub fn render_library_view(
                 .color(egui::Color32::GRAY),
         );
         ui.add_space(16.0);
+        if ui
+            .button("🔄 Refresh")
+            .on_hover_text("Rescan downloads directory in background (F5)")
+            .clicked()
+        {
+            action = Some(PendingAction::RefreshLibrary);
+        }
         if ui
             .button("📂 Open Folder")
             .on_hover_text(format!(

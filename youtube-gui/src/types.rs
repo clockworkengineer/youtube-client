@@ -57,8 +57,11 @@ pub struct PlayerState {
     pub playing: bool,
     pub buffering: bool,
     pub volume: f32,
+    pub playback_speed: f32,
     pub position_secs: f32,
     pub duration_secs: f32,
+    pub is_external_mpv: bool,
+    pub mpv_pipe_path: Option<String>,
 }
 
 impl Default for PlayerState {
@@ -69,8 +72,11 @@ impl Default for PlayerState {
             playing: false,
             buffering: false,
             volume: 1.0,
+            playback_speed: 1.0,
             position_secs: 0.0,
             duration_secs: 0.0,
+            is_external_mpv: false,
+            mpv_pipe_path: None,
         }
     }
 }
@@ -93,6 +99,7 @@ pub enum PlayerCommand {
     Resume,
     Stop,
     SetVolume(f32),
+    SetSpeed(f32),
     Seek(std::time::Duration),
     Skip(i32),
 }
@@ -108,6 +115,9 @@ pub struct AppState {
     pub logging_in: bool,
     pub login_error: Option<String>,
     pub downloads: HashMap<String, DownloadStatus>,
+    pub download_cancel_tokens: HashMap<String, tokio_util::sync::CancellationToken>,
+    pub download_semaphore: Arc<tokio::sync::Semaphore>,
+    pub library_items: Vec<youtube_client_lib::utils::DownloadedItem>,
     pub player_state: PlayerState,
     pub playlists: Option<Result<Arc<Vec<Playlist>>, String>>,
     pub playlist_action_status: Option<Result<String, String>>,
@@ -122,9 +132,15 @@ pub struct AppState {
     pub cached_backend: Option<youtube_client_lib::YoutubeBackend>,
     pub toast: Option<(String, std::time::Instant, bool)>,
     pub sponsor_segments: HashMap<String, Vec<SkipSegment>>,
+    pub dearrow_titles: HashMap<String, String>,
     pub recent_searches: VecDeque<String>,
     pub last_dismissed_video: Option<String>,
     pub audio_cancel_token: Option<tokio_util::sync::CancellationToken>,
+    pub queue: youtube_client_lib::PlaybackQueue,
+    pub show_queue_drawer: bool,
+    pub pending_auto_action: Option<PendingAction>,
+    pub active_theme: String,
+    pub dep_health: youtube_client_lib::utils::DependencyHealth,
 }
 
 /// Helper function to safely lock AppState with poison recovery.
@@ -198,6 +214,7 @@ impl AppState {
 pub enum PendingAction {
     None,
     SpawnDefaultLogin,
+    EnableLocalMode,
     SpawnLogin {
         id: String,
         secret: String,
@@ -229,6 +246,13 @@ pub enum PendingAction {
         is_audio: bool,
         resolution: Option<youtube_client_lib::download::VideoResolution>,
         audio_bitrate: Option<youtube_client_lib::download::AudioBitrate>,
+    },
+    CancelDownload {
+        video_id: String,
+    },
+    DownloadPlaylist {
+        videos: Vec<Video>,
+        is_audio: bool,
     },
     PlayLocal {
         path: PathBuf,
@@ -312,6 +336,7 @@ pub enum PendingAction {
     GoToAbout,
     GoToSettings,
     GoToLibrary,
+    RefreshLibrary,
     GoToHistory,
     DeleteDownloadedFile {
         path: PathBuf,
@@ -332,10 +357,51 @@ pub enum PendingAction {
         preferred_audio_bitrate: Option<String>,
         sponsorblock_enabled: bool,
         sponsorblock_categories: Vec<String>,
+        local_mode: bool,
+        invidious_instance: Option<String>,
+        hide_shorts: bool,
+        dearrow_enabled: bool,
+        distraction_free_mode: bool,
+        blocked_keywords: Vec<String>,
+        embed_subtitles: bool,
+        embed_metadata: bool,
+        sponsorblock_remove_downloads: bool,
+        proxy_url: Option<String>,
+        theme: String,
     },
     SignOut,
     ExportSubscriptionsOpml,
     ImportSubscriptionsFile {
         path: PathBuf,
     },
+    EnqueueVideo {
+        item: youtube_client_lib::QueueItem,
+        play_next: bool,
+    },
+    PlayNextInQueue,
+    PlayPrevInQueue,
+    RemoveFromQueue {
+        index: usize,
+    },
+    MoveQueueItem {
+        index: usize,
+        up: bool,
+    },
+    ClearQueue,
+    ToggleQueueDrawer,
+    SetPlaybackSpeed {
+        speed: f32,
+    },
+    CycleRepeatMode,
+    MpvTogglePause,
+    MpvSeekRelative {
+        secs: f64,
+    },
+    MpvSeekAbsolute {
+        secs: f64,
+    },
+    MpvSetVolume {
+        volume: f32,
+    },
+    MpvQuit,
 }

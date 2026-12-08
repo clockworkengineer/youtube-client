@@ -47,7 +47,7 @@ pub fn render_login_view(
                         .color(egui::Color32::WHITE),
                 )
                 .fill(egui::Color32::from_rgb(204, 0, 0))
-                .min_size(egui::vec2(220.0, 40.0));
+                .min_size(egui::vec2(260.0, 40.0));
 
                 if ui
                     .add(btn)
@@ -57,11 +57,34 @@ pub fn render_login_view(
                     action = Some(PendingAction::SpawnDefaultLogin);
                 }
 
+                ui.add_space(10.0);
+
+                let local_btn = egui::Button::new(
+                    egui::RichText::new("🛡 Start Privately (No Account)")
+                        .size(14.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(45, 110, 75))
+                .min_size(egui::vec2(260.0, 36.0));
+
+                if ui
+                    .add(local_btn)
+                    .on_hover_text(
+                        "Use subscriptions, RSS feeds, Watch Later, search, and downloads locally with zero Google account and zero API quota",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::EnableLocalMode);
+                }
+
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("A browser window will open to approve YouTube access.")
-                        .size(12.0)
-                        .color(egui::Color32::GRAY),
+                    egui::RichText::new(
+                        "Sign in for YouTube sync/likes/comments, or start privately with local subscriptions & zero API quota.",
+                    )
+                    .size(12.0)
+                    .color(egui::Color32::GRAY),
                 );
             }
             ui.add_space(10.0);

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, mpsc::Sender};
 use youtube_client_lib::utils::DownloadStatus;
 use youtube_client_lib::{Comment, Playlist, Video, VideoDetails};
 
-use crate::types::{AppState, PendingAction, PlayerCommand, PlayerState};
+use crate::types::{AppState, PendingAction, PlayerCommand, PlayerState, lock_state};
 use crate::views::{get_or_fetch_thumbnail, help_badge, render_error_banner};
 
 /// Encapsulated view context for rendering video details, eliminating parameter sprawl (ISP & Clean Architecture).
@@ -69,8 +69,8 @@ pub fn render_details_view(
     });
     ui.add_space(12.0);
 
-    let (download_status, playback_progress, sponsor_segments) = {
-        let s_lock = state.lock().unwrap();
+    let (download_status, playback_progress, sponsor_segments, dearrow_title) = {
+        let s_lock = lock_state(state);
         (
             s_lock
                 .downloads
@@ -83,8 +83,12 @@ pub fn render_details_view(
                 .get(&video.id)
                 .cloned()
                 .unwrap_or_default(),
+            s_lock.dearrow_titles.get(&video.id).cloned(),
         )
     };
+    let distraction_free = youtube_client_lib::load_config()
+        .distraction_free_mode
+        .unwrap_or(false);
 
     ui.horizontal(|ui| {
         let texture =
@@ -141,13 +145,24 @@ pub fn render_details_view(
         ui.add_space(20.0);
 
         ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(&video.title)
-                    .size(18.0)
-                    .strong()
-                    .color(egui::Color32::WHITE),
-            )
-            .on_hover_text(format!("Video ID: {}", video.id));
+            let display_title = dearrow_title.as_deref().unwrap_or(&video.title);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(display_title)
+                        .size(18.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .on_hover_text(format!("Video ID: {}", video.id));
+                if dearrow_title.is_some() {
+                    ui.label(
+                        egui::RichText::new("🎯 DeArrow")
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(130, 220, 170)),
+                    )
+                    .on_hover_text(format!("Original YouTube title:\n{}", video.title));
+                }
+            });
             ui.add_space(6.0);
 
             // Channel link and published timestamp
@@ -190,53 +205,55 @@ pub fn render_details_view(
                 .on_hover_text(format!("Full timestamp: {}", video.published_at));
             });
 
-            // Statistics badges if details are loaded
-            if let Some(Ok(d)) = details {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("👁 {} views", format_metric(d.view_count)))
-                            .size(12.0)
-                            .color(egui::Color32::from_rgb(200, 200, 210)),
-                    )
-                    .on_hover_text(format!("{} views", d.view_count));
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("👍 {} likes", format_metric(d.like_count)))
-                            .size(12.0)
-                            .color(egui::Color32::from_rgb(200, 200, 210)),
-                    )
-                    .on_hover_text(format!("{} likes", d.like_count));
-                    if let Some(dislikes) = d.dislike_count {
+            // Statistics badges if details are loaded (hidden in Distraction-Free Mode)
+            if !distraction_free {
+                if let Some(Ok(d)) = details {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("👁 {} views", format_metric(d.view_count)))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(200, 200, 210)),
+                        )
+                        .on_hover_text(format!("{} views", d.view_count));
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!("👍 {} likes", format_metric(d.like_count)))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(200, 200, 210)),
+                        )
+                        .on_hover_text(format!("{} likes", d.like_count));
+                        if let Some(dislikes) = d.dislike_count {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "👎 {} dislikes",
+                                    format_metric(dislikes)
+                                ))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(200, 200, 210)),
+                            )
+                            .on_hover_text(format!(
+                                "{dislikes} dislikes (Crowd-sourced from Return YouTube Dislike API)"
+                            ));
+                        }
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!("⏱ {}", d.duration_formatted))
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(200, 200, 210)),
+                        );
                         ui.separator();
                         ui.label(
                             egui::RichText::new(format!(
-                                "👎 {} dislikes",
-                                format_metric(dislikes)
+                                "💬 {} comments",
+                                format_metric(d.comment_count)
                             ))
                             .size(12.0)
                             .color(egui::Color32::from_rgb(200, 200, 210)),
-                        )
-                        .on_hover_text(format!(
-                            "{dislikes} dislikes (Crowd-sourced from Return YouTube Dislike API)"
-                        ));
-                    }
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("⏱ {}", d.duration_formatted))
-                            .size(12.0)
-                            .color(egui::Color32::from_rgb(200, 200, 210)),
-                    );
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "💬 {} comments",
-                            format_metric(d.comment_count)
-                        ))
-                        .size(12.0)
-                        .color(egui::Color32::from_rgb(200, 200, 210)),
-                    );
-                });
+                        );
+                    });
+                }
             }
 
             if !sponsor_segments.is_empty() {
@@ -803,6 +820,42 @@ pub fn render_details_view(
         .map(|d| d.tags.as_slice())
         .unwrap_or(&[]);
 
+    // Interactive Video Chapters parsed from description
+    let chapters = youtube_client_lib::parse_chapters_from_description(full_desc);
+    if !chapters.is_empty() {
+        ui.add_space(10.0);
+        ui.collapsing(format!("📑 Chapters ({})", chapters.len()), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for ch in &chapters {
+                    if ui
+                        .small_button(format!("⏱ {}  {}", ch.timestamp_label, ch.title))
+                        .on_hover_text(format!("Jump to {} ({})", ch.title, ch.timestamp_label))
+                        .clicked()
+                    {
+                        if player_state.is_external_mpv
+                            && player_state.current_video_id.as_deref() == Some(&video.id)
+                        {
+                            action = Some(PendingAction::MpvSeekAbsolute {
+                                secs: ch.start_secs,
+                            });
+                        } else if player_state.current_video_id.as_deref() == Some(&video.id)
+                            && player_state.playing
+                        {
+                            let _ = audio_tx.send(PlayerCommand::Seek(
+                                std::time::Duration::from_secs_f64(ch.start_secs),
+                            ));
+                        } else {
+                            action = Some(PendingAction::StreamVideo {
+                                video_id: video.id.clone(),
+                                start_secs: Some(ch.start_secs as f32),
+                            });
+                        }
+                    }
+                }
+            });
+        });
+    }
+
     if !full_desc.is_empty() || !tags.is_empty() {
         ui.add_space(10.0);
         ui.collapsing("📝 Video Description & Tags", |ui| {
@@ -836,6 +889,17 @@ pub fn render_details_view(
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(8.0);
+
+    if distraction_free {
+        ui.label(
+            egui::RichText::new(
+                "🧘 Distraction-Free Mode is enabled — comments and engagement metrics are hidden (toggle in Settings).",
+            )
+            .size(12.5)
+            .color(egui::Color32::GRAY),
+        );
+        return action;
+    }
 
     ui.heading("💬 Comments");
     ui.add_space(5.0);
@@ -935,6 +999,46 @@ pub fn render_details_view(
                                         });
                                         ui.add_space(4.0);
                                         ui.label(&comment.text_display);
+                                        let timestamps =
+                                            youtube_client_lib::extract_timestamps_from_text(
+                                                &comment.text_display,
+                                            );
+                                        if !timestamps.is_empty() {
+                                            ui.add_space(3.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (ts_secs, ts_label) in timestamps.iter().take(6)
+                                                {
+                                                    if ui
+                                                        .small_button(format!("⏱ {ts_label}"))
+                                                        .on_hover_text(format!(
+                                                            "Jump to {ts_label}"
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        if player_state.is_external_mpv
+                                                            && player_state
+                                                                .current_video_id
+                                                                .as_deref()
+                                                                == Some(&video.id)
+                                                        {
+                                                            action = Some(
+                                                                PendingAction::MpvSeekAbsolute {
+                                                                    secs: *ts_secs,
+                                                                },
+                                                            );
+                                                        } else {
+                                                            action =
+                                                                Some(PendingAction::StreamVideo {
+                                                                    video_id: video.id.clone(),
+                                                                    start_secs: Some(
+                                                                        *ts_secs as f32,
+                                                                    ),
+                                                                });
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
                                     });
                                     ui.add_space(5.0);
                                 });

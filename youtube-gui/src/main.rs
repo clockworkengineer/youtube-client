@@ -1443,3 +1443,775 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| Box::new(YoutubeGuiApp::new(cc, log_file_clone))),
     )
 }
+
+#[cfg(test)]
+mod gui_coverage_tests {
+    use super::*;
+    use youtube_client_lib::{
+        ChannelDetails, Comment, MockYoutubeClient, Playlist, QueueItem, SegmentCategory,
+        SkipSegment, Subscription, Video, VideoDetails,
+    };
+
+    fn make_test_state() -> Arc<Mutex<AppState>> {
+        let tmp = std::env::temp_dir().join(format!("yt_gui_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let mock = MockYoutubeClient::new();
+        Arc::new(Mutex::new(AppState {
+            subscriptions: None,
+            new_videos: None,
+            cleared_video_ids: std::collections::HashSet::new(),
+            thumbnails: HashMap::new(),
+            thumbnail_lru: VecDeque::new(),
+            current_view: View::Subscriptions,
+            view_history: Vec::new(),
+            logging_in: false,
+            login_error: None,
+            downloads: HashMap::new(),
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: vec![
+                youtube_client_lib::utils::DownloadedItem {
+                    video_id: Some("dQw4w9WgXcQ".into()),
+                    file_name: "Song [dQw4w9WgXcQ].mp3".into(),
+                    path: tmp.join("Song [dQw4w9WgXcQ].mp3"),
+                    size_bytes: 4_500_000,
+                    is_audio: true,
+                    modified_secs: Some(1720000000),
+                },
+                youtube_client_lib::utils::DownloadedItem {
+                    video_id: Some("abc123xyz89".into()),
+                    file_name: "Clip [abc123xyz89].mp4".into(),
+                    path: tmp.join("Clip [abc123xyz89].mp4"),
+                    size_bytes: 25_000_000,
+                    is_audio: false,
+                    modified_secs: Some(1720000500),
+                },
+            ],
+            player_state: PlayerState::default(),
+            playlists: None,
+            playlist_action_status: None,
+            downloads_dir: tmp.clone(),
+            log_file: tmp.join("test.log"),
+            cleared_videos_path: tmp.join("cleared.json"),
+            playback_positions_path: tmp.join("positions.json"),
+            playback_positions: HashMap::from([(
+                "dQw4w9WgXcQ".to_string(),
+                youtube_client_lib::utils::PlaybackProgress {
+                    position_secs: 65.0,
+                    duration_secs: 212.0,
+                    updated_at: 1720000000,
+                    title: Some("Never Gonna Give You Up".into()),
+                    channel_title: Some("Rick Astley".into()),
+                    channel_id: Some("UCuAXFkgsw1L7xaCfnd5JJOw".into()),
+                    thumbnail_url: None,
+                },
+            )]),
+            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
+            quota_path: tmp.join("quota.json"),
+            mock_backend: Some(mock),
+            cached_backend: None,
+            toast: None,
+            sponsor_segments: HashMap::from([(
+                "dQw4w9WgXcQ".to_string(),
+                vec![SkipSegment {
+                    category: SegmentCategory::Sponsor,
+                    action_type: "skip".into(),
+                    start_secs: 30.0,
+                    end_secs: 60.0,
+                    uuid: "sb1".into(),
+                }],
+            )]),
+            dearrow_titles: HashMap::from([(
+                "dQw4w9WgXcQ".to_string(),
+                "Clean DeArrow Title".to_string(),
+            )]),
+            recent_searches: VecDeque::from(["rust async".to_string()]),
+            last_dismissed_video: Some("old_vid".to_string()),
+            audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: "dark".to_string(),
+            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+        }))
+    }
+
+    fn sample_video() -> Video {
+        Video::new(
+            "dQw4w9WgXcQ",
+            "Rust Async Deep Dive",
+            "0:00 Intro\n01:30 Architecture\n05:00 Benchmarks",
+            "2026-04-01T12:00:00Z",
+            "",
+            "Rust Channel",
+        )
+    }
+
+    #[test]
+    fn test_app_state_methods_and_themes() {
+        let state = make_test_state();
+        {
+            let mut s = lock_state(&state);
+            s.record_search("  ");
+            s.record_search("tokio");
+            s.record_search("TOKIO");
+            for i in 0..10 {
+                s.record_search(&format!("query_{i}"));
+            }
+            assert!(s.recent_searches.len() <= 8);
+
+            s.set_toast("Hello", false);
+            assert!(s.toast.is_some());
+
+            // Thumbnail LRU eviction beyond MAX_THUMBNAILS
+            for i in 0..(AppState::MAX_THUMBNAILS + 5) {
+                s.insert_thumbnail(
+                    format!("k_{i}"),
+                    Thumbnail {
+                        texture: None,
+                        loading: false,
+                    },
+                );
+            }
+            assert_eq!(s.thumbnails.len(), AppState::MAX_THUMBNAILS);
+
+            s.navigate_to(View::Settings);
+            assert!(matches!(s.current_view, View::Settings));
+            s.go_back();
+            assert!(matches!(s.current_view, View::Subscriptions));
+            s.go_back();
+            assert!(matches!(s.current_view, View::Subscriptions));
+            s.navigate_clear_history(View::About);
+            assert!(s.view_history.is_empty());
+        }
+
+        let ctx = egui::Context::default();
+        for theme in ["dark", "light", "oled", "catppuccin"] {
+            apply_theme(&ctx, theme);
+        }
+    }
+
+    #[test]
+    fn test_headless_render_all_12_views() {
+        let state = make_test_state();
+        let http = youtube_client_lib::utils::default_http_client();
+        let (audio_tx, _audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let ctx = egui::Context::default();
+
+        let sub = Subscription {
+            id: "sub1".into(),
+            title: "Rust Channel".into(),
+            description: "All about Rust programming".into(),
+            channel_id: "UC_rust_12345678901234".into(),
+            thumbnail_url: String::new(),
+        };
+        let vid = sample_video();
+        let pl = Playlist {
+            id: "pl1".into(),
+            title: "Watch Later".into(),
+            description: "Local queue".into(),
+            thumbnail_url: String::new(),
+            video_count: 1,
+        };
+        let details = VideoDetails {
+            id: vid.id.clone(),
+            title: vid.title.clone(),
+            description: vid.description.clone(),
+            published_at: vid.published_at.clone(),
+            channel_id: sub.channel_id.clone(),
+            channel_title: sub.title.clone(),
+            thumbnail_url: String::new(),
+            view_count: 1_500_000,
+            like_count: 45_000,
+            comment_count: 1_200,
+            duration_seconds: 600,
+            duration_formatted: "10:00".into(),
+            tags: vec!["rust".into(), "async".into()],
+            dislike_count: Some(320),
+        };
+        let ch_details = ChannelDetails {
+            id: sub.channel_id.clone(),
+            title: sub.title.clone(),
+            description: sub.description.clone(),
+            custom_url: Some("@rustlang".into()),
+            thumbnail_url: String::new(),
+            subscriber_count: 250_000,
+            video_count: 120,
+            view_count: 10_000_000,
+        };
+        let comment = Comment {
+            author_name: "Alice".into(),
+            author_thumbnail: String::new(),
+            text_display: "Great breakdown at 01:30 and 05:00!".into(),
+            like_count: 99,
+            published_at: "2026-04-02T10:00:00Z".into(),
+        };
+
+        let mut client_id = String::new();
+        let mut client_secret = String::new();
+        let mut sub_filter = String::new();
+        let mut search_q = "rust".to_string();
+        let mut search_filter = SearchFilterState::default();
+        let mut pl_title = String::new();
+        let mut pl_desc = String::new();
+        let mut comment_input = String::new();
+        let mut lib_state = LibraryViewState::default();
+        let mut hist_state = HistoryViewState::default();
+        let mut settings_form = SettingsFormState::default();
+        settings_form.reset_to_defaults();
+
+        let subs_ok = Some(Ok(Arc::new(vec![sub.clone()])));
+        let vids_ok = Some(Ok(Arc::new(vec![vid.clone()])));
+        let pls_ok = Some(Ok(Arc::new(vec![pl.clone()])));
+        let details_ok = Some(Ok(Arc::new(details)));
+        let ch_ok = Some(Ok(Arc::new(ch_details)));
+        let comments_ok = Some(Ok(Arc::new(vec![comment])));
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // 1. Login View
+                {
+                    let s = lock_state(&state);
+                    let _ = render_login_view(ui, &mut client_id, &mut client_secret, &s);
+                }
+                // 2. Subscriptions View (loading, err, populated)
+                let _ = render_subscriptions_view(&state, &http, ui, ctx, &None, &mut sub_filter);
+                let _ = render_subscriptions_view(
+                    &state,
+                    &http,
+                    ui,
+                    ctx,
+                    &Some(Err("quota exceeded".into())),
+                    &mut sub_filter,
+                );
+                let _ =
+                    render_subscriptions_view(&state, &http, ui, ctx, &subs_ok, &mut sub_filter);
+                // 3. New Videos View
+                let _ = render_new_videos_view(&state, &http, &audio_tx, ui, ctx, &None, 0);
+                let _ = render_new_videos_view(&state, &http, &audio_tx, ui, ctx, &vids_ok, 2);
+                // 4. Channel View
+                let _ = render_channel_view(
+                    &state,
+                    &http,
+                    &audio_tx,
+                    ui,
+                    ctx,
+                    &sub.channel_id,
+                    &sub.title,
+                    &sub.description,
+                    &ch_ok,
+                    &vids_ok,
+                    &subs_ok,
+                );
+                // 5. Search View
+                let _ = render_search_view(
+                    &state,
+                    &http,
+                    &audio_tx,
+                    ui,
+                    ctx,
+                    &mut search_q,
+                    &mut search_filter,
+                    &vids_ok,
+                );
+                // 6. Playlists View
+                let _ = render_playlists_view(
+                    &state,
+                    &http,
+                    ui,
+                    ctx,
+                    &pls_ok,
+                    &mut pl_title,
+                    &mut pl_desc,
+                );
+                // 7. Playlist Videos View
+                let _ = render_playlist_videos_view(
+                    &state, &http, &audio_tx, ui, ctx, &pl.id, &pl.title, &vids_ok,
+                );
+                // 8. Details View (with DeArrow, SponsorBlock, Chapters, Comments w/ timestamps)
+                let p_state = PlayerState::default();
+                let vctx = views::details_view::VideoDetailsContext {
+                    video: &vid,
+                    details: &details_ok,
+                    comments: &comments_ok,
+                    comments_next_page_token: &Some("next_tok".into()),
+                    loading_more_comments: false,
+                    player_state: &p_state,
+                    playlists: &pls_ok,
+                    playlist_action_status: &Some(Ok("Added!".into())),
+                    comment_input: &mut comment_input,
+                };
+                let _ = render_details_view(&state, &http, &audio_tx, ui, ctx, vctx);
+                // 9. Library View
+                let _ = render_library_view(&state, ui, &mut lib_state);
+                // 10. History View
+                let _ = render_history_view(&state, ui, &mut hist_state);
+                // 11. Settings View
+                {
+                    let s = lock_state(&state);
+                    let _ = render_settings_view(ui, &mut settings_form, &s);
+                }
+                // 12. About View
+                render_about_view(ui);
+            });
+        });
+    }
+
+    #[tokio::test]
+    async fn test_domain_handlers_dispatch() {
+        let state = make_test_state();
+        let (audio_tx, _audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let ctx = egui::Context::default();
+
+        // Navigation handlers
+        dispatch_pending_action(PendingAction::GoToSettings, &state, &audio_tx, &ctx);
+        assert!(matches!(lock_state(&state).current_view, View::Settings));
+        dispatch_pending_action(PendingAction::GoToAbout, &state, &audio_tx, &ctx);
+        assert!(matches!(lock_state(&state).current_view, View::About));
+        dispatch_pending_action(PendingAction::GoToHistory, &state, &audio_tx, &ctx);
+        assert!(matches!(lock_state(&state).current_view, View::History));
+        dispatch_pending_action(PendingAction::GoToSubscriptions, &state, &audio_tx, &ctx);
+        assert!(matches!(
+            lock_state(&state).current_view,
+            View::Subscriptions
+        ));
+        dispatch_pending_action(PendingAction::GoBack, &state, &audio_tx, &ctx);
+
+        // Queue & playback control handlers
+        let item = QueueItem::from_video(&sample_video(), true);
+        dispatch_pending_action(
+            PendingAction::EnqueueVideo {
+                item: item.clone(),
+                play_next: false,
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::EnqueueVideo {
+                item,
+                play_next: true,
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        assert_eq!(lock_state(&state).queue.len(), 2);
+
+        dispatch_pending_action(
+            PendingAction::MoveQueueItem { index: 1, up: true },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RemoveFromQueue { index: 0 },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        assert_eq!(lock_state(&state).queue.len(), 1);
+        dispatch_pending_action(PendingAction::ToggleQueueDrawer, &state, &audio_tx, &ctx);
+        assert!(lock_state(&state).show_queue_drawer);
+        dispatch_pending_action(PendingAction::CycleRepeatMode, &state, &audio_tx, &ctx);
+        dispatch_pending_action(
+            PendingAction::SetPlaybackSpeed { speed: 1.5 },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        assert!((lock_state(&state).player_state.playback_speed - 1.5).abs() < 0.01);
+        dispatch_pending_action(PendingAction::ClearQueue, &state, &audio_tx, &ctx);
+        assert!(lock_state(&state).queue.is_empty());
+
+        // Auth & library handlers
+        dispatch_pending_action(PendingAction::CancelLogin, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::ClearRecentSearches, &state, &audio_tx, &ctx);
+        assert!(lock_state(&state).recent_searches.is_empty());
+        dispatch_pending_action(
+            PendingAction::CancelDownload {
+                video_id: "dQw4w9WgXcQ".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RemoveHistoryItem {
+                video_id: "dQw4w9WgXcQ".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(PendingAction::ClearHistory, &state, &audio_tx, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod gui_actions_and_branches_tests {
+    use super::*;
+    use youtube_client_lib::{
+        Comment, Playlist, SearchFilter, Subscription, Video, utils::DownloadStatus,
+    };
+
+    fn make_populated_mock_state() -> (Arc<Mutex<AppState>>, youtube_client_lib::MockYoutubeClient)
+    {
+        let tmp = std::env::temp_dir().join(format!("yt_gui_act_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let mock = youtube_client_lib::MockYoutubeClient::new();
+        {
+            let mut subs = mock.subscriptions.lock().unwrap();
+            subs.push(Subscription {
+                id: "sub_1".into(),
+                title: "Rust Channel".into(),
+                description: "Systems programming".into(),
+                channel_id: "UC_rust_12345678901234".into(),
+                thumbnail_url: String::new(),
+            });
+        }
+        {
+            let mut vids = mock.videos_by_channel.lock().unwrap();
+            vids.insert(
+                "UC_rust_12345678901234".into(),
+                vec![Video::new(
+                    "dQw4w9WgXcQ",
+                    "Rust Async Deep Dive",
+                    "0:00 Intro\n01:30 Main",
+                    "2026-04-01T12:00:00Z",
+                    "",
+                    "Rust Channel",
+                )],
+            );
+        }
+        {
+            let mut pls = mock.playlists.lock().unwrap();
+            pls.push(Playlist {
+                id: "pl_1".into(),
+                title: "Favorites".into(),
+                description: "My favorites".into(),
+                thumbnail_url: String::new(),
+                video_count: 1,
+            });
+        }
+        {
+            let mut cmts = mock.comments_by_video.lock().unwrap();
+            cmts.insert(
+                "dQw4w9WgXcQ".into(),
+                vec![Comment {
+                    author_name: "Bob".into(),
+                    author_thumbnail: String::new(),
+                    text_display: "Awesome at 01:30!".into(),
+                    like_count: 5,
+                    published_at: "2026-04-02".into(),
+                }],
+            );
+        }
+
+        let state = Arc::new(Mutex::new(AppState {
+            subscriptions: None,
+            new_videos: None,
+            cleared_video_ids: std::collections::HashSet::new(),
+            thumbnails: HashMap::new(),
+            thumbnail_lru: VecDeque::new(),
+            current_view: View::Subscriptions,
+            view_history: Vec::new(),
+            logging_in: false,
+            login_error: None,
+            downloads: HashMap::new(),
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: Vec::new(),
+            player_state: PlayerState::default(),
+            playlists: None,
+            playlist_action_status: None,
+            downloads_dir: tmp.clone(),
+            log_file: tmp.join("test.log"),
+            cleared_videos_path: tmp.join("cleared.json"),
+            playback_positions_path: tmp.join("positions.json"),
+            playback_positions: HashMap::new(),
+            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
+            quota_path: tmp.join("quota.json"),
+            mock_backend: Some(mock.clone()),
+            cached_backend: None,
+            toast: None,
+            sponsor_segments: HashMap::new(),
+            dearrow_titles: HashMap::new(),
+            recent_searches: VecDeque::new(),
+            last_dismissed_video: None,
+            audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: "dark".into(),
+            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+        }));
+        (state, mock)
+    }
+
+    #[tokio::test]
+    async fn test_all_gui_async_actions_and_library_handlers_with_mock() {
+        let (state, _mock) = make_populated_mock_state();
+        let (audio_tx, _audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let ctx = egui::Context::default();
+
+        // 1. Subscriptions & New Videos & Dismiss / Undo / Clear / Restore
+        dispatch_pending_action(PendingAction::RetrySubscriptions, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::GoToNewVideos, &state, &audio_tx, &ctx);
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert!(matches!(lock_state(&state).subscriptions, Some(Ok(_))));
+
+        dispatch_pending_action(
+            PendingAction::DismissNewVideo {
+                video_id: "dQw4w9WgXcQ".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(PendingAction::UndoDismissVideo, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::ClearAllNewVideos, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::ResetClearedVideos, &state, &audio_tx, &ctx);
+
+        // 2. Channel, Search, Playlists, PlaylistVideos, VideoDetails
+        dispatch_pending_action(
+            PendingAction::LoadChannel {
+                id: "UC_rust_12345678901234".into(),
+                title: "Rust Channel".into(),
+                description: "Desc".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RetryVideos {
+                id: "UC_rust_12345678901234".into(),
+                title: "Rust Channel".into(),
+                description: "Desc".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::Search {
+                query: "Rust".into(),
+                filter: Some(SearchFilter::default()),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RetrySearch {
+                query: "Rust".into(),
+                filter: None,
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(PendingAction::LoadPlaylists, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::RetryPlaylists, &state, &audio_tx, &ctx);
+        dispatch_pending_action(
+            PendingAction::LoadPlaylistVideos {
+                id: "pl_1".into(),
+                title: "Favorites".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RetryPlaylistVideos {
+                id: "pl_1".into(),
+                title: "Favorites".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+
+        let vid = Video::new(
+            "dQw4w9WgXcQ",
+            "Rust Async Deep Dive",
+            "Desc",
+            "2026-04-01",
+            "",
+            "Rust Channel",
+        );
+        dispatch_pending_action(
+            PendingAction::LoadVideoDetails { video: vid.clone() },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RetryVideoDetails { video: vid.clone() },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+
+        // 3. Mutations: PostComment, CreatePlaylist, AddToPlaylist, Rate, Subscribe, Unsubscribe, DeletePlaylist
+        dispatch_pending_action(
+            PendingAction::PostComment {
+                video_id: "dQw4w9WgXcQ".into(),
+                text: "Nice!".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::LoadMoreComments {
+                video_id: "dQw4w9WgXcQ".into(),
+                page_token: "tok".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::CreatePlaylist {
+                title: "New PL".into(),
+                description: Some("Test".into()),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::AddToPlaylist {
+                playlist_id: "pl_1".into(),
+                playlist_title: "Favorites".into(),
+                video_id: "dQw4w9WgXcQ".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RemoveFromPlaylist {
+                playlist_id: "pl_1".into(),
+                playlist_title: "Favorites".into(),
+                playlist_item_id: "item_1".into(),
+                video_id: "dQw4w9WgXcQ".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::DeletePlaylist {
+                playlist_id: "pl_1".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::RateVideo {
+                video_id: "dQw4w9WgXcQ".into(),
+                rating: "like".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::Subscribe {
+                channel_id: "UC_new_chan_1234567890".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::Unsubscribe {
+                subscription_id: "sub_1".into(),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+
+        // 4. Download & Library Refresh & OPML Export/Import & DeleteDownloadedFile
+        dispatch_pending_action(
+            PendingAction::SpawnDownload {
+                video: vid.clone(),
+                is_audio: false,
+                resolution: Some(youtube_client_lib::VideoResolution::Res720p),
+                audio_bitrate: Some(youtube_client_lib::AudioBitrate::Kbps192),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(
+            PendingAction::DownloadPlaylist {
+                videos: vec![vid.clone()],
+                is_audio: true,
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+        dispatch_pending_action(PendingAction::GoToLibrary, &state, &audio_tx, &ctx);
+        dispatch_pending_action(PendingAction::RefreshLibrary, &state, &audio_tx, &ctx);
+        dispatch_pending_action(
+            PendingAction::ExportSubscriptionsOpml,
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+
+        let dl_dir = lock_state(&state).downloads_dir.clone();
+        let opml_path = dl_dir.join("youtube_subscriptions.opml");
+        if opml_path.exists() {
+            dispatch_pending_action(
+                PendingAction::ImportSubscriptionsFile { path: opml_path },
+                &state,
+                &audio_tx,
+                &ctx,
+            );
+        }
+        let dummy_file = dl_dir.join("del_me.mp3");
+        std::fs::write(&dummy_file, b"x").unwrap();
+        dispatch_pending_action(
+            PendingAction::DeleteDownloadedFile {
+                path: dummy_file,
+                video_id: Some("dQw4w9WgXcQ".into()),
+            },
+            &state,
+            &audio_tx,
+            &ctx,
+        );
+
+        // Wait briefly for spawned mock tasks to complete
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        // 5. Render video cards in all DownloadStatus variants headlessly
+        let http = youtube_client_lib::utils::default_http_client();
+        for status in [
+            DownloadStatus::Downloading {
+                progress: "42.0% • 5.0 MB/s • ETA 00:15".into(),
+            },
+            DownloadStatus::Finished(dl_dir.join("song.mp3")),
+            DownloadStatus::Finished(dl_dir.join("clip.mp4")),
+            DownloadStatus::Failed("network error".into()),
+        ] {
+            lock_state(&state).downloads.insert(vid.id.clone(), status);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut act = PendingAction::None;
+                    draw_video_card_with_dismiss(
+                        &state, &http, &audio_tx, ui, ctx, &vid, &mut act, true,
+                    );
+                });
+            });
+        }
+    }
+}

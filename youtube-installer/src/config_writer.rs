@@ -50,3 +50,15 @@ pub fn setup_global_config() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_get_global_config_dir_contains_app_name() {
+        if let Some(dir) = get_global_config_dir() {
+            assert!(dir.to_string_lossy().contains("youtube-client"));
+        }
+    }
+}

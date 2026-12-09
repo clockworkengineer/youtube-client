@@ -17,7 +17,8 @@ A fast, lightweight, and modern 60 FPS desktop graphical user interface for YouT
   5. **`⏱ History` (`Alt+5`):** Chronological watch progress history (`playback_positions.json`) with relative timestamps (`Watched 5m ago`), completion bars, `▶ Resume`, and `🔄 Restart`.
   6. **`⚙ Settings` (`Alt+6`):** Configure preferred player, default video resolution & audio bitrate, SponsorBlock categories, browser cookies, API quota gauge, and OPML/CSV/JSON subscription backup.
   7. **`ℹ About & Help` (`Alt+7`):** Built-in keyboard shortcuts reference and external dependency (`yt-dlp`, `ffmpeg`, `mpv`, `vlc`) health check.
-* **One-Click `🎧 Listen` Audio Streaming & Dock:** Extracts and caches `rodio`-compatible `.mp3` / `.m4a` streams into `%TEMP%/youtube-client-audio/` with live buffering percentages (`🎧 Buffering audio... (N%)`), `⏹ Cancel Audio` (`CancellationToken`), timeline scrubber slider, `⏪ 10s` / `⏩ 10s` skip buttons, and volume/mute controls.
+* **Local Privacy Mode, Themes, Command Palette & Queue:** Account-free Local Privacy Mode launch, `Ctrl+K` Command Palette (views, channels, direct YouTube URL playback), Up Next `PlaybackQueue` drawer with repeat modes, 4 built-in themes (`dark`, `light`, `oled`, `catppuccin`), Distraction-Free Mode, DeArrow titles, and Chapters & clickable comment timestamps.
+* **Unified Playback Dock (`HybridPlaybackController`):** Controls both in-app `rodio` audio (with `0.5x`–`2.0x` speed presets & SponsorBlock auto-skip) and external **MPV IPC** live sync from one transport bar with buffering progress, `CancellationToken` abort, timeline scrubber, `⏪ 10s` / `⏩ 10s` skip, and synced volume/mute controls.
 * **SponsorBlock Timeline Visualization:** Proportional color-coded segment bar in Video Details (`sponsor`, `selfpromo`, `interaction`, `intro`, `outro`) with `MM:SS – MM:SS` hover tooltips and native MPV skipping.
 * **Selectable Video Resolution & Audio Bitrate Menus:** Choose target video resolution (`best`, `2160p`..`360p`) and MP3 bitrate (`best`, `320k`..`128k`) per download in Video Details.
 * **Automated Error Diagnosis & Recovery Banners:** Translates raw OAuth, quota, network, and `yt-dlp` errors into plain-English guidance with one-click recovery buttons (`🔑 Re-authenticate`, `⚙ Open Settings`, `🔄 Retry`, `📋 Copy Error`).
@@ -43,6 +44,7 @@ cargo run --bin youtube-gui -- --log-file custom_client.log
 
 | Shortcut | Action |
 | :--- | :--- |
+| `Ctrl + K` | Open the **⚡ Command Palette** (jump to views, channels, or paste any YouTube URL) |
 | `Alt + 1` .. `Alt + 7` | Switch directly between the 7 primary views (`Subscriptions`, `New Videos`, `Playlists`, `Library`, `History`, `Settings`, `About & Help`) |
 | `Ctrl + F` or `/` | Focus the top search bar from any screen |
 | `F5` or `Ctrl + R` | Refresh the currently active view |

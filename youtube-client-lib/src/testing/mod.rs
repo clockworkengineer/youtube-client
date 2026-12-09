@@ -1,7 +1,8 @@
 //! # Mock Implementations for YouTube Service Traits
 //!
-//! Provides in-memory, mock implementations of [`VideoService`], [`SubscriptionService`],
-//! [`PlaylistService`], [`CommentService`], and [`MediaDownloader`]. Useful for testing UI views
+//! Provides in-memory, mock implementations of [`crate::traits::VideoService`],
+//! [`crate::traits::SubscriptionService`], [`crate::traits::PlaylistService`],
+//! [`crate::traits::CommentService`], and [`MediaDownloader`]. Useful for testing UI views
 //! and CLI commands without real YouTube credentials or network access.
 
 use crate::error::Result;

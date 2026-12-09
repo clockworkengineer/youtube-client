@@ -265,9 +265,9 @@ pub enum Commands {
         subscription_id: String,
     },
 
-    /// Export your YouTube subscriptions to OPML, Google Takeout CSV, or NewPipe JSON
+    /// Export your YouTube subscriptions to OPML, Google Takeout CSV, NewPipe JSON, or FreeTube DB
     ExportSubscriptions {
-        /// Output format: opml, csv, or json
+        /// Output format: opml, csv, json, or freetube
         #[arg(short, long, default_value = "opml")]
         format: String,
 
@@ -276,9 +276,9 @@ pub enum Commands {
         output: PathBuf,
     },
 
-    /// Import YouTube subscriptions from an OPML, Google Takeout CSV, or NewPipe JSON file
+    /// Import YouTube subscriptions from an OPML, Google Takeout CSV, NewPipe JSON, or FreeTube DB file
     ImportSubscriptions {
-        /// Input format: auto, opml, csv, or json
+        /// Input format: auto, opml, csv, json, or freetube
         #[arg(short, long, default_value = "auto")]
         format: String,
 

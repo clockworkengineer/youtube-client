@@ -6,16 +6,15 @@
 //!
 //! ## Architecture Overview
 //!
-//! The library is organized according to the 10 Attributes of a Well-Written Software Library:
-//! - **[`client::YoutubeClient`]**: Core API client with fluent construction via [`builder::YoutubeClientBuilder`].
-//! - **[`traits`]**: Segregated service traits (`VideoService`, `SubscriptionService`, `PlaylistService`, `CommentService`, `MediaDownloader`) for polymorphic dependency injection.
-//! - **[`models`]**: Rich domain types including [`models::Video`], [`models::Playlist`], [`models::Subscription`], [`models::Comment`], typed [`models::Rating`], and generic [`models::Page`].
-//! - **[`quota`]**: YouTube Data API v3 budget tracking, cost calculation, daily rollover, and exhaustion protection.
-//! - **[`importers`]**: Interoperability utilities for importing/exporting subscriptions across OPML, Google Takeout CSV, and NewPipe JSON.
-//! - **[`cache`]**: In-memory metadata and channel cache with configurable time-to-live (TTL).
-//! - **[`config`]**: Configuration loading with cross-platform fallback directories and secure credential storage.
-//! - **[`utils`]**: Security-hardened filename sanitization, atomic JSON persistence, and cross-platform media player dispatching.
-//! - **[`testing`]**: In-memory [`testing::MockYoutubeClient`] for testing client applications without real YouTube API credentials or network access.
+//! The library is organized around SOLID principles and clean module boundaries:
+//! - **[`client::YoutubeClient`] & [`backend::YoutubeBackend`]**: Core YouTube Data API v3 client, [`builder::YoutubeClientBuilder`], and unified backend adapter supporting live OAuth/API-key, [`local_backend::LocalPrivacyBackend`], and [`testing::MockYoutubeClient`].
+//! - **[`traits`]**: Segregated read/write service traits (`VideoReader`/`VideoMutator`, `SubscriptionReader`/`SubscriptionMutator`, `PlaylistReader`/`PlaylistMutator`, `CommentReader`/`CommentWriter`, `YoutubeReadService`, `YoutubeApiService`, `MediaDownloader`), [`traits::BackendCapabilities`], [`traits::ConfigStore`], and [`traits::ExternalOpener`].
+//! - **[`local_store`], [`feed_filter`], [`invidious`], [`ytdlp_metadata`], [`rss`], [`feed`]**: Zero-account, zero-quota Local Privacy Mode persistence, content filtering, concurrent Atom/RSS feeds, Invidious API, and `yt-dlp` JSON metadata extraction.
+//! - **[`player`], [`mpv_ipc`], [`sponsorblock`], [`dearrow`], [`chapters`], [`queue`], [`download`], [`audio`]**: Pluggable media players with `PlayerCapabilities`/`PlayerArgStrategy`, MPV IPC sync, SponsorBlock EDL, DeArrow titles, chapter/timestamp parsing, playback queue, `YtDlpDownloader`, and Rodio audio.
+//! - **[`models`]**: Rich domain types including [`models::Video`], [`models::Playlist`], [`models::Subscription`], [`models::Comment`], typed [`models::Rating`], and generic [`models::Page`] (`paginate_slice`, `paginate_stream`).
+//! - **[`quota`] & [`cache`]**: Daily YouTube API v3 quota tracking and in-memory/disk TTL metadata caching.
+//! - **[`importers`]**: Interoperability across OPML XML, Google Takeout CSV, NewPipe JSON, and FreeTube `.db` NDJSON.
+//! - **[`config`] & [`utils`]**: Backwards-compatible `Config` + segregated projections (`AuthConfig`, `DownloadConfig`, `PlaybackConfig`, `UiConfig`), and 6 single-responsibility utility submodules (`validation`, `formatting`, `persistence`, `library_scanner`, `logging`, `ryd`).
 //!
 //! ## Quickstart Example
 //!

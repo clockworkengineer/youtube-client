@@ -47,6 +47,7 @@ All subcommands inherit the following global options. They may be passed before 
 | `-c, --config <FILE>` | — | `config.json` | Path to client credentials JSON file. |
 | `-t, --token-cache <FILE>` | — | `tokencache.json` | Path to cached OAuth2 token file. |
 | `--api-key <KEY>` | `YOUTUBE_API_KEY` | — | Google Cloud API key for zero-OAuth public access (`search`, `videos`, `details`, `channel`, `comments`). |
+| `--local` | `YOUTUBE_LOCAL_MODE` | `false` | Run in account-free, zero-quota Local Privacy Mode (RSS + `local_profile.json` + Invidious/`yt-dlp`). |
 | `-l, --log-file <FILE>` | `YOUTUBE_CLIENT_LOG_FILE` | `youtube-client.log` | Path to destination log file for operations, `yt-dlp`, and `ffmpeg` traces. |
 | `--cookies <FILE>` | `YOUTUBE_COOKIES_FILE` | — | Path to Netscape-format `cookies.txt` file for `yt-dlp`/MPV. |
 | `--cookies-from-browser <NAME>` | `YOUTUBE_COOKIES_FROM_BROWSER` | — | Browser name to extract cookies from (`chrome`, `firefox`, `edge`, `brave`, etc.). |
@@ -79,8 +80,8 @@ All subcommands inherit the following global options. They may be passed before 
 | 12 | `comment-post` | Post a new top-level comment on a video | `50 units` | — | — |
 | 13 | `subscribe` | Subscribe to a channel by ID | `50 units` | — | — |
 | 14 | `unsubscribe` | Unsubscribe by subscription ID | `50 units` | — | — |
-| 15 | `export-subscriptions` | Export subscriptions to OPML XML, Takeout CSV, or NewPipe JSON | `1 unit / page` | ✅ (Auto-all) | — |
-| 16 | `import-subscriptions` | Import subscriptions from OPML XML, Takeout CSV, or NewPipe JSON | `50 units / sub` | — | — |
+| 15 | `export-subscriptions` | Export subscriptions to OPML XML, Takeout CSV, NewPipe JSON, or FreeTube `.db` | `1 unit / page` (`0` in `--local`) | ✅ (Auto-all) | — |
+| 16 | `import-subscriptions` | Import subscriptions from OPML XML, Takeout CSV, NewPipe JSON, or FreeTube `.db` | `50 units / sub` (`0` in `--local`) | — | — |
 | 17 | `playlist-create` | Create a new user playlist | `50 units` | — | — |
 | 18 | `playlist-delete` | Delete an existing user playlist | `50 units` | — | — |
 | 19 | `playlist-remove-video` | Remove a specific video item from a playlist | `50 units` | — | — |

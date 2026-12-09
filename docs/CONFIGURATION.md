@@ -6,7 +6,7 @@ This document defines how the YouTube Client ecosystem manages API credentials, 
 
 ## 1. Centralized Application Data Paths
 
-All client configuration, caches, and persistent state files are stored in standard OS application data directories resolved via [`resolve_app_data_path(file_name)`](file:///c:/Projects/youtube-client/youtube-client-lib/src/config.rs):
+All client configuration, caches, and persistent state files are stored in standard OS application data directories resolved via [`resolve_app_data_path(file_name)`](../youtube-client-lib/src/config.rs):
 
 * **Windows:** `%APPDATA%\youtube-client\` (e.g. `C:\Users\<User>\AppData\Roaming\youtube-client\`)
 * **Linux / BSD:** `${XDG_CONFIG_HOME:-~/.config}/youtube-client/`
@@ -41,6 +41,7 @@ graph TD
    * `YOUTUBE_CLIENT_LOG_FILE`: Overrides the destination client log file path.
    * `YOUTUBE_COOKIES_FILE`: Overrides the path to a Netscape `cookies.txt` file.
    * `YOUTUBE_COOKIES_FROM_BROWSER`: Overrides browser cookie extraction (`chrome`, `firefox`, `edge`, `brave`).
+   * `YOUTUBE_LOCAL_MODE`: Set to `1` or `true` to run in account-free, zero-quota Local Privacy Mode.
 3. **Local `private_config.json`**: Checked in the current working directory. This file is explicitly listed in `.gitignore` to prevent accidental credential commits.
 4. **Local `config.json`**: Fallback configuration file in the current working directory.
 5. **OS Global User Configuration Directory**:
@@ -53,7 +54,7 @@ graph TD
 
 ## 3. Configuration File Schema (`config.json`)
 
-Configuration files (`config.json` or `private_config.json`) map directly to [`Config`](file:///c:/Projects/youtube-client/youtube-client-lib/src/config.rs#L10-L43) and support dynamic in-app updating via the GUI Settings view (`Alt+6`, `Ctrl+S`):
+Configuration files (`config.json` or `private_config.json`) map directly to [`Config`](../youtube-client-lib/src/config.rs#L10-L65) (27 fields) and support dynamic in-app updating via the GUI Settings view (`Alt+6`, `Ctrl+S`). For Interface Segregation (ISP) and Dependency Inversion (DIP), `youtube-client-lib` also provides narrow projection structs (`AuthConfig`, `DownloadConfig`, `PlaybackConfig`, `UiConfig`) and the `ConfigStore` trait (`FsConfigStore` / `MemoryConfigStore`).
 
 ```json
 {
@@ -102,6 +103,17 @@ Configuration files (`config.json` or `private_config.json`) map directly to [`C
 | `window_pos` | `Option<[f32; 2]>` | No | OS Default | Last remembered window screen coordinates `[x, y]`. |
 | `window_size` | `Option<[f32; 2]>` | No | `[1200.0, 820.0]` | Last remembered window logical dimensions `[width, height]`. |
 | `window_maximized` | `Option<bool>` | No | `false` | Whether the GUI window was maximized on last exit. |
+| `local_mode` | `Option<bool>` | No | `false` | Run in account-free Local Privacy Mode (zero Google OAuth / zero YouTube API quota). |
+| `invidious_instance` | `Option<String>` | No | `None` | Optional Invidious base URL for zero-quota search & comments (e.g. `"https://inv.nadeko.net"`). |
+| `hide_shorts` | `Option<bool>` | No | `false` | Hide YouTube Shorts (`#shorts`) from feeds and search results. |
+| `dearrow_enabled` | `Option<bool>` | No | `true` | Enable DeArrow community clickbait-free video titles. |
+| `distraction_free_mode` | `Option<bool>` | No | `false` | Hide comments and engagement counters in the GUI Video Details view. |
+| `blocked_keywords` | `Option<Vec<String>>` | No | `None` | Case-insensitive keywords to hide from feeds and search results. |
+| `embed_subtitles` | `Option<bool>` | No | `false` | Embed English subtitles into downloaded videos (`--embed-subs`). |
+| `embed_metadata` | `Option<bool>` | No | `true` | Embed metadata, chapters, and thumbnails into downloaded files. |
+| `sponsorblock_remove_downloads` | `Option<bool>` | No | `false` | Permanently cut SponsorBlock segments out of downloaded files. |
+| `proxy_url` | `Option<String>` | No | `None` | Optional HTTP/SOCKS5 proxy URL forwarded to `yt-dlp`. |
+| `theme` | `Option<String>` | No | `"dark"` | GUI visual theme preset (`"dark"`, `"light"`, `"oled"`, `"catppuccin"`). |
 
 *\* If not supplied in the file, credentials fall back to environment variables or embedded defaults.*
 
@@ -109,11 +121,12 @@ Configuration files (`config.json` or `private_config.json`) map directly to [`C
 
 ## 4. Persistent State Files Catalog
 
-The YouTube Client suite uses atomic sibling writes ([`write_json_atomically`](file:///c:/Projects/youtube-client/youtube-client-lib/src/utils.rs)) to manage persistent states without file corruption:
+The YouTube Client suite uses atomic sibling writes ([`write_json_atomic`](../youtube-client-lib/src/utils/persistence.rs)) to manage persistent states without file corruption:
 
 | File Name | Purpose | Location |
 | :--- | :--- | :--- |
-| **`config.json`** | Settings, preferred player, resolution/bitrate defaults, SponsorBlock settings, and window geometry. | `%APPDATA%/youtube-client/config.json` |
+| **`config.json`** | Settings, preferred player, resolution/bitrate defaults, SponsorBlock, privacy/theme settings, and window geometry. | `%APPDATA%/youtube-client/config.json` |
+| **`local_profile.json`** | Local Privacy Mode subscriptions, groups, Watch Later, local playlists, and `FeedFilterRules`. | `%APPDATA%/youtube-client/local_profile.json` |
 | **`tokencache.json`** | OAuth2 refresh and access token records with strict owner-only permissions. | `%APPDATA%/youtube-client/tokencache.json` |
 | **`cache.json`** | Disk-backed TTL metadata cache for videos (30m) and channels (2h). | `%APPDATA%/youtube-client/cache.json` |
 | **`thumbnails/`** | Disk-cached video and channel thumbnail JPEGs/PNGs. | `%APPDATA%/youtube-client/thumbnails/` |
@@ -128,7 +141,7 @@ The YouTube Client suite uses atomic sibling writes ([`write_json_atomically`](f
 
 ### File Permissions
 Because `tokencache.json` contains active refresh tokens granting access to your YouTube account:
-* `youtube-client-lib` automatically invokes [`secure_sensitive_file`](file:///c:/Projects/youtube-client/youtube-client-lib/src/config.rs) on Unix platforms to enforce `0600` permissions (read/write only by owner).
+* `youtube-client-lib` automatically invokes [`secure_sensitive_file`](../youtube-client-lib/src/config.rs) on Unix platforms to enforce `0600` permissions (read/write only by owner).
 * Never share or commit `tokencache.json` or `private_config.json` to source control.
 
 ### Scope Verification

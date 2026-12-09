@@ -4,9 +4,26 @@ All notable changes to the `youtube-client` workspace are documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Feature Phases 1–5, Usability Heuristics Overhaul, Direct Audio Streaming & Security Hardening
+## [0.3.0] - Local Privacy Mode, Market Leader Suite, DRY & SOLID Architecture, Test Coverage Expansion
 
 ### Added
+- **Local Privacy Mode & Zero-Quota Suite (`youtube-client-lib`, `youtube-client`, `youtube-gui`)**:
+  - Added `LocalPrivacyBackend`, `LocalProfileStore` (`local_profile.json` for local subscriptions, groups, Watch Later, and playlists), `FeedFilterRules` (`hide_shorts`, `blocked_keywords`, `blocked_channels`), concurrent Atom/RSS feed aggregation (`feed.rs`), `InvidiousClient`, and `YtDlpMetadataClient`.
+  - Added `--local` CLI flag (`YOUTUBE_LOCAL_MODE`) and GUI Login / Settings toggle for account-free operation.
+  - Added `FreeTubeDbFormat` (`.db` NDJSON) to `SubscriptionFormatRegistry` and CLI `export-subscriptions` / `import-subscriptions`.
+- **Market Leader Desktop & Playback Enhancements (`youtube-gui`, `youtube-client-lib`)**:
+  - Added **`Ctrl+K` Command Palette** (`ui/command_palette.rs`) with view switching, channel search, and direct YouTube URL / video ID quick actions.
+  - Added **`PlaybackQueue` & Up Next Drawer** (`queue.rs`, `ui/queue_drawer.rs`) with reordering, history navigation, and repeat modes (`Off` / `All` / `One`).
+  - Added **Theme Engine** (`theme.rs`) with 4 presets (`dark`, `light`, `oled`, `catppuccin`), **Distraction-Free Mode**, **DeArrow** clickbait-free titles (`dearrow.rs`), **Chapters & clickable comment timestamps** (`chapters.rs`), and **Dependency Health** probing (`check_dependency_health`).
+  - Added **MPV IPC bi-directional sync** (`mpv_ipc.rs`), **Rodio playback speed presets** (`0.5x`–`2.0x`), **Rodio SponsorBlock auto-skip**, and **Pro Download Options** (`embed_subtitles`, `embed_metadata`, `sponsorblock_remove_downloads`, `proxy_url`).
+- **SOLID & DRY Architectural Refactoring Across All 4 Crates (`9fbea34`, `bd984a8`)**:
+  - Segregated read vs. write service traits (`VideoReader`/`VideoMutator`, `CommentReader`/`CommentWriter`, `PlaylistReader`/`PlaylistMutator`, `SubscriptionReader`/`SubscriptionMutator`, `YoutubeReadService`) and added `BackendCapabilities`, `ConfigStore` (`FsConfigStore`/`MemoryConfigStore`), `ExternalOpener` (`SystemOpener`), and segregated `Config` projections (`AuthConfig`, `DownloadConfig`, `PlaybackConfig`, `UiConfig`).
+  - Decomposed `youtube-client-lib/src/utils.rs` into 6 focused submodules (`utils/{validation,formatting,persistence,library_scanner,logging,ryd}.rs`), extracted `feed_filter.rs`, `invidious.rs`, and `ytdlp_metadata.rs`, and added generic `paginate_slice` / `paginate_stream` helpers.
+  - Added `PlayerCapabilities` + extensible `PlayerArgStrategy` (`MpvArgStrategy`, `VlcArgStrategy`) and `YtDlpDownloader` (`MediaDownloader`).
+  - Unified GUI Rodio and MPV transport controls behind `PlaybackController` / `HybridPlaybackController` (`playback_controller.rs`), extracted `theme.rs`, `constants.rs`, and `ui/{command_palette,player_dock,queue_drawer}.rs` from `main.rs`, and added `OutputFormat` (`Table`, `Json`, `Csv`) in `youtube-client`.
+  - Refactored `youtube-installer` with `cli.rs` and `PlatformIntegrator` (`WindowsPlatform`, `LinuxPlatform`, `MacOsPlatform`) while preserving its minimal dependency footprint.
+- **Expanded Test Suite & Coverage Documentation (`1454ff1`, `docs/TEST_COVERAGE.md`)**:
+  - Grew workspace test suite to **134 automated tests + doctest** (including headless 12-view `egui` rendering tests, CLI exhaustive formatter/command tests, and `youtube-client-lib/tests/coverage_tests.rs`), raising line coverage from `22.16%` to **55%+** and documenting metrics in `docs/TEST_COVERAGE.md`.
 - **6 New CLI Subcommands (23 Total in `youtube-client`)**:
   - `export-subscriptions`: Export all user subscriptions to OPML 2.0 XML, Google Takeout CSV, or NewPipe JSON (`--format`, `--output`).
   - `import-subscriptions`: Auto-detect and import subscriptions from OPML XML, Google Takeout CSV, or NewPipe JSON (`--format`, `--file`).
@@ -109,33 +126,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Decoupled GUI asynchronous client actions (`get_client_async` and `spawn_client_action`) to operate on `YoutubeBackend`, with pluggable `mock_backend` injection support in `AppState`.
   - Added end-to-end integration tests verifying mock backend injection and CLI command dispatching.
 - **SOLID Architecture Phase 2: Pluggable Media Players & Registry (Open/Closed Principle) (`youtube-client-lib`)**:
-  - Introduced the [`MediaPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs) trait and [`PlayOptions`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs) struct, encapsulating player-specific command-line arguments, start offsets, cookies, and process logging.
+  - Introduced the [`MediaPlayer`](youtube-client-lib/src/player.rs) trait and [`PlayOptions`](youtube-client-lib/src/player.rs) struct, encapsulating player-specific command-line arguments, start offsets, cookies, and process logging.
   - Provided pluggable implementations for `MpvPlayer`, `VlcPlayer`, `IinaPlayer`, `CustomExecutablePlayer`, and `SystemDefaultPlayer`.
-  - Introduced [`PlayerRegistry`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs) for prioritized player auto-discovery and extensible registration without modifying library dispatch code.
+  - Introduced [`PlayerRegistry`](youtube-client-lib/src/player.rs) for prioritized player auto-discovery and extensible registration without modifying library dispatch code.
   - Refactored `launch_external_player_with_options` in `utils.rs` to delegate completely to `PlayerRegistry`, eliminating hardcoded string matching.
 - **SOLID Architecture Phase 3: Pluggable Subscription Importers (Strategy Pattern) (`youtube-client-lib` & `youtube-gui`)**:
-  - Introduced [`SubscriptionFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs) strategy trait defining format identifiers, display names, default extensions, content detection (`can_parse`), parsing, and serialization.
-  - Implemented concrete strategies for [`OpmlFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs), [`TakeoutCsvFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs), and [`NewPipeJsonFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs).
-  - Introduced [`SubscriptionFormatRegistry`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs) with prioritized auto-detection and multi-format fallback.
+  - Introduced [`SubscriptionFormat`](youtube-client-lib/src/importers.rs) strategy trait defining format identifiers, display names, default extensions, content detection (`can_parse`), parsing, and serialization.
+  - Implemented concrete strategies for [`OpmlFormat`](youtube-client-lib/src/importers.rs), [`TakeoutCsvFormat`](youtube-client-lib/src/importers.rs), and [`NewPipeJsonFormat`](youtube-client-lib/src/importers.rs).
+  - Introduced [`SubscriptionFormatRegistry`](youtube-client-lib/src/importers.rs) with prioritized auto-detection and multi-format fallback.
   - Decoupled GUI `ImportSubscriptionsFile` in `main.rs` to delegate directly to `registry.import_file(&path)`, eliminating 15 lines of ad-hoc format inspection and matching.
 - **SOLID Architecture Phase 4: Decomposition of GUI God Object & View Parameter Decoupling (Single Responsibility & Interface Segregation Principles) (`youtube-gui` & `youtube-client-lib`)**:
-  - Decomposed the 420-line monolithic `handle_pending_action` in `youtube-gui/src/main.rs` into dedicated, modular domain handlers under [`youtube-gui/src/handlers/`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/):
-    - [`auth.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/auth.rs): Authentication, OAuth login trigger, and account disconnection.
-    - [`navigation.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/navigation.rs): View routing, history back-navigation, and view state initialization.
-    - [`playback.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/playback.rs): Embedded Rodio audio dispatch, external player launching, and browser URL opening.
-    - [`download.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/download.rs): Asynchronous media downloading via `yt-dlp` and progress tracking.
-    - [`settings.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/settings.rs): Settings persistence and runtime directory synchronization.
-    - [`library.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/library.rs): Subscriptions, channels, playlists, video details, comments, ratings, and OPML/CSV/JSON imports/exports.
-  - Replaced the 12-parameter function signature of `render_details_view` with a cohesive [`VideoDetailsContext`](file:///c:/Projects/youtube-client/youtube-gui/src/views/details_view.rs), eliminating parameter sprawl and adhering to Interface Segregation.
-  - Derived `PartialEq` and `Eq` across core models ([`Video`](file:///c:/Projects/youtube-client/youtube-client-lib/src/models/video.rs), [`Subscription`](file:///c:/Projects/youtube-client/youtube-client-lib/src/models/subscription.rs), [`Playlist`](file:///c:/Projects/youtube-client/youtube-client-lib/src/models/playlist.rs), [`Comment`](file:///c:/Projects/youtube-client/youtube-client-lib/src/models/comment.rs)) in `youtube-client-lib` for model consistency.
+  - Decomposed the 420-line monolithic `handle_pending_action` in `youtube-gui/src/main.rs` into dedicated, modular domain handlers under [`youtube-gui/src/handlers/`](youtube-gui/src/handlers/):
+    - [`auth.rs`](youtube-gui/src/handlers/auth.rs): Authentication, OAuth login trigger, and account disconnection.
+    - [`navigation.rs`](youtube-gui/src/handlers/navigation.rs): View routing, history back-navigation, and view state initialization.
+    - [`playback.rs`](youtube-gui/src/handlers/playback.rs): Embedded Rodio audio dispatch, external player launching, and browser URL opening.
+    - [`download.rs`](youtube-gui/src/handlers/download.rs): Asynchronous media downloading via `yt-dlp` and progress tracking.
+    - [`settings.rs`](youtube-gui/src/handlers/settings.rs): Settings persistence and runtime directory synchronization.
+    - [`library.rs`](youtube-gui/src/handlers/library.rs): Subscriptions, channels, playlists, video details, comments, ratings, and OPML/CSV/JSON imports/exports.
+  - Replaced the 12-parameter function signature of `render_details_view` with a cohesive [`VideoDetailsContext`](youtube-gui/src/views/details_view.rs), eliminating parameter sprawl and adhering to Interface Segregation.
+  - Derived `PartialEq` and `Eq` across core models ([`Video`](youtube-client-lib/src/models/video.rs), [`Subscription`](youtube-client-lib/src/models/subscription.rs), [`Playlist`](youtube-client-lib/src/models/playlist.rs), [`Comment`](youtube-client-lib/src/models/comment.rs)) in `youtube-client-lib` for model consistency.
   - Re-exported `utils` at `youtube-client-lib` crate root.
 - **SOLID Architecture Phase 5: CLI Output Formatting & Command Handler Decoupling (Open/Closed & Single Responsibility Principles) (`youtube-client` & `youtube-client-lib`)**:
-  - Introduced [`OutputFormatter<T>`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs) trait in `youtube-client/src/formatters.rs` defining clean contracts for rendering individual items, lists, and paginated pages with continuation tokens.
+  - Introduced [`OutputFormatter<T>`](youtube-client/src/formatters.rs) trait in `youtube-client/src/formatters.rs` defining clean contracts for rendering individual items, lists, and paginated pages with continuation tokens.
   - Implemented pluggable format strategies:
-    - [`JsonFormatter`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs): Generic pretty-printed JSON serialization for any `serde::Serialize` model.
-    - [`CsvFormatter`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs): RFC-4180 compliant CSV output with escaping for `Video`, `Subscription`, `Playlist`, and `Comment`.
-    - [`TableFormatter`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs): Aligned tabular layouts and cards for `Video`, `Subscription`, `Playlist`, `Comment`, `VideoDetails`, and `ChannelDetails`.
-  - Added pure string table formatter [`format_table`](file:///c:/Projects/youtube-client/youtube-client-lib/src/utils.rs) in `youtube-client-lib/src/utils.rs` separating formatting from terminal stdout printing.
+    - [`JsonFormatter`](youtube-client/src/formatters.rs): Generic pretty-printed JSON serialization for any `serde::Serialize` model.
+    - [`CsvFormatter`](youtube-client/src/formatters.rs): RFC-4180 compliant CSV output with escaping for `Video`, `Subscription`, `Playlist`, and `Comment`.
+    - [`TableFormatter`](youtube-client/src/formatters.rs): Aligned tabular layouts and cards for `Video`, `Subscription`, `Playlist`, `Comment`, `VideoDetails`, and `ChannelDetails`.
+  - Added pure string table formatter [`format_table`](youtube-client-lib/src/utils.rs) in `youtube-client-lib/src/utils.rs` separating formatting from terminal stdout printing.
   - Refactored CLI commands (`subscriptions`, `videos`, `search`, `details`, `channel`, `comments`, `playlists`) to delegate rendering to formatters via `select_formatter`, reducing command boilerplate and isolating terminal presentation from API queries.
   - Added unit test suite covering JSON, CSV, Table, and paginated rendering strategies.
 - **CI Hygiene & Build Reproducibility**:

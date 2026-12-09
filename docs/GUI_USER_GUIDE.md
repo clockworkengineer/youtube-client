@@ -1,9 +1,9 @@
 # Desktop GUI User Guide (`youtube-gui`)
 
-`youtube-gui` is a native, 60 FPS desktop application built with `egui` and `eframe` for browsing YouTube subscriptions, filtering searches, managing playlists, inspecting SponsorBlock segments, downloading video/audio at custom resolutions and bitrates, managing an offline media library and watch history, and listening to background audio with an integrated hardware-accelerated `rodio` player.
+`youtube-gui` is a native, 60 FPS desktop application built with `egui` and `eframe` supporting both **Google OAuth2** and account-free **[Local Privacy Mode](LOCAL_PRIVACY_MODE.md)**. It includes a `Ctrl+K` Command Palette, Up Next `PlaybackQueue` drawer, Theme Engine (`dark`, `light`, `oled`, `catppuccin`), Distraction-Free Mode, DeArrow titles, Chapters & clickable comment timestamps, SponsorBlock timeline & MPV IPC live sync, Pro download controls, and an integrated `rodio` audio player with `0.5x`–`2.0x` playback speed and SponsorBlock auto-skip.
 
 > [!TIP]
-> For a complete reference of keyboard shortcuts (`Alt+1..7`, `Ctrl+F`, `F5`, `Space`, `Esc`) and Jakob Nielsen's 10 Usability Heuristics implemented across the GUI, see the **[Usability & Keyboard Shortcuts Guide](USABILITY_AND_SHORTCUTS.md)**.
+> For a complete reference of keyboard shortcuts (`Ctrl+K`, `Alt+1..7`, `Ctrl+F`, `F5`, `Space`, `Esc`) and Jakob Nielsen's 10 Usability Heuristics implemented across the GUI, see the **[Usability & Keyboard Shortcuts Guide](USABILITY_AND_SHORTCUTS.md)**.
 
 ---
 
@@ -62,8 +62,10 @@ The application window is organized into three primary visual zones:
    * **System Status & Quota Indicators:** Displays active background task spinners (`⏳ ...`), audio buffering percentage (`🎧 Buffering audio... (N%)`), and a color-coded API Quota meter.
 2. **Main Content Canvas:**
    * Smooth 60 FPS scrollable workspace rendering channel cards, video grids, filter bars, and error recovery banners.
-3. **Bottom Audio Player Dock:**
-   * Persistent hardware audio playback bar powered by `rodio` with Play/Pause (`Space`), Stop, `⏪ 10s` / `⏩ 10s` skip buttons, interactive timeline scrubber, elapsed/total duration (`MM:SS / MM:SS`), and volume/mute controls.
+3. **Bottom Audio/MPV Player Dock & Up Next Queue Drawer (`ui/player_dock.rs`, `ui/queue_drawer.rs`):**
+   * Unified transport bar powered by `HybridPlaybackController` (controlling both in-app `rodio` audio and external **MPV IPC** seamlessly) with Play/Pause (`Space`), Stop, `⏪ 10s` / `⏩ 10s` skip buttons, `⏮` / `⏭` queue history & next, playback speed selector (`0.5x`–`2.0x`), repeat mode cycling (`Off` / `All` / `One`), collapsible **📋 Up Next Queue** side panel, interactive timeline scrubber, elapsed/total duration (`MM:SS / MM:SS`), and synced volume/mute controls.
+4. **Command Palette (`Ctrl+K`, `ui/command_palette.rs`):**
+   * Instant keyboard launcher for switching views, jumping to subscribed channels, or pasting any YouTube URL / 11-char video ID to open details, stream in MPV, or listen in audio mode with zero API quota.
 
 ---
 
@@ -72,8 +74,9 @@ The application window is organized into three primary visual zones:
 ### 1. Login View
 
 When starting without a cached OAuth token or API key, `youtube-gui` presents the Login View:
-1. Click **"🔑 Sign In with Google (Browser)"** for standard desktop OAuth2 login, or **"🖥 Sign In with Device Code"** for headless/terminal verification.
-2. Once approved, the refresh token is persisted with strict permissions to `tokencache.json` and your subscriptions load automatically.
+1. Click **"🔒 Continue Without Account (Local Privacy Mode)"** for zero-Google-account, zero-quota browsing (RSS feeds, local subscriptions/playlists, Invidious/`yt-dlp` — see [Local Privacy Mode Guide](LOCAL_PRIVACY_MODE.md)).
+2. Or click **"🔑 Sign In with Google (Browser)"** for standard desktop OAuth2 login, or **"🖥 Sign In with Device Code"** for headless/terminal verification.
+3. Once approved, the refresh token is persisted with strict permissions to `tokencache.json` and your subscriptions load automatically.
 
 ---
 

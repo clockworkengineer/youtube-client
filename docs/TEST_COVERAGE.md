@@ -6,14 +6,14 @@ This document records the measured code coverage across all four workspace crate
 
 ## 1. Executive Summary & Progression
 
-| Metric | Baseline (Before Expansion) | After Pass 1 (Lib, CLI & Views) | **Current (With Async GUI & Retry Tests)** | Total Improvement |
-| :--- | :---: | :---: | :---: | :---: |
-| **Line Coverage** | `22.16%` (3,991 / 18,013) | `47.42%` (8,711 / 18,369) | **`54.80%`** (10,253 / 18,711) | **+32.64%** (2.47×) |
-| **Function Coverage** | `28.73%` (518 / 1,803) | `55.41%` (1,004 / 1,812) | **`61.70%`** (1,121 / 1,817) | **+32.97%** |
-| **Region Coverage** | `24.04%` (6,049 / 25,161) | `48.06%` (12,328 / 25,651) | **`55.55%`** (14,446 / 26,007) | **+31.51%** |
+| Metric | Baseline (Before Expansion) | After Pass 1 (Lib, CLI & Views) | After Coverage Pass 2 | **Current (Post-DRY & SOLID)** | Total Improvement |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Line Coverage** | `22.16%` (3,991 / 18,013) | `47.42%` (8,711 / 18,369) | `54.80%` (10,253 / 18,711) | **`55.35%`** (10,300 / 18,608) | **+33.19%** (2.50×) |
+| **Function Coverage** | `28.73%` (518 / 1,803) | `55.41%` (1,004 / 1,812) | `61.70%` (1,121 / 1,817) | **`61.18%`** (1,166 / 1,906) | **+32.45%** |
+| **Region Coverage** | `24.04%` (6,049 / 25,161) | `48.06%` (12,328 / 25,651) | `55.55%` (14,446 / 26,007) | **`55.63%`** (14,492 / 26,051) | **+31.59%** |
 
-* **Quality Gate:** All workspace tests pass (`0` failures) and `cargo clippy --workspace --all-targets -- -D warnings` passes with `0` warnings.
-* **100% Line Coverage Modules (14 files):** `auth/mod.rs`, `error.rs`, `models/page.rs`, `models/rating.rs`, `models/search_filter.rs`, `models/video.rs`, `handlers/navigation.rs`, and CLI commands `channel.rs`, `details.rs`, `playlist_manage.rs`, `playlists.rs`, `rate.rs`, `search.rs`, `videos.rs`.
+* **Quality Gate:** All **134 workspace tests + 1 doc-test** pass (`0` failures) and `cargo clippy --workspace --all-targets -- -D warnings` passes with `0` warnings.
+* **100% Line Coverage Modules (16+ files):** `auth/mod.rs`, `error.rs`, `feed_filter.rs`, `models/page.rs`, `models/rating.rs`, `models/search_filter.rs`, `models/video.rs`, `utils/formatting.rs`, `handlers/navigation.rs`, `youtube-installer/src/cli.rs`, and CLI commands `channel.rs`, `details.rs`, `playlist_manage.rs`, `playlists.rs`, `rate.rs`, `search.rs`, `videos.rs`.
 
 ---
 
@@ -63,7 +63,9 @@ cargo llvm-cov --workspace --lcov --output-path lcov.info
 | `src/cache.rs` | **85.16%** | 74.51% | TTL & disk metadata cache |
 | `src/importers.rs` | **82.98%** | 78.21% | OPML, Takeout CSV, NewPipe JSON, FreeTube DB |
 | `src/rss.rs` | **81.65%** | 43.75% | Atom/RSS XML parser |
-| `src/utils.rs` | **79.25%** | 67.16% | Sanitization, URL parsing, history, logging |
+| `src/utils/{formatting,validation,persistence,library_scanner,logging,ryd}.rs` | **~80%+** | ~70%+ | Decomposed SRP utility submodules (`formatting.rs` at 100%) |
+| `src/feed_filter.rs` | **100.00%** | 100.00% | `FeedFilterRules::should_hide` |
+| `src/invidious.rs` / `src/ytdlp_metadata.rs` | *extracted* | *extracted* | Extracted `LocalPrivacyBackend` collaborators (`yt-dlp` JSON parsers tested) |
 | `src/backend.rs` | **71.94%** | 88.60% | `YoutubeBackend` (`Local` & `Mock`) |
 | `src/retry.rs` | **71.05%** | 100.00% | HTTP 403 quota & 503 exponential backoff retry |
 | `src/feed.rs` | **70.37%** | 83.33% | Concurrent zero-quota RSS aggregator |
@@ -126,24 +128,27 @@ cargo llvm-cov --workspace --lcov --output-path lcov.info
 
 | Source File | Line Cover | Function Cover | Notes |
 | :--- | :---: | :---: | :--- |
+| `src/cli.rs` | **100.00%** | 100.00% | CLI mode & `--target-dir` argument parsing |
 | `src/prompt.rs` | `24.14%` | 50.00% | Linux default install dir resolution |
 | `src/config_writer.rs` | `19.57%` | 50.00% | Global config directory path resolution |
-| `src/platform.rs` | `4.21%` | 25.00% | PATH export formatting; OS registry/shortcuts untested |
+| `src/platform.rs` | `8.80%` | 26.32% | `PlatformIntegrator` selection & PATH export formatting |
 | `src/builder.rs` / `src/main.rs` | `0.00%` | 0.00% | Live `cargo build --release` & interactive CLI |
 
 ---
 
-## 4. Test Suite Inventory
+## 4. Test Suite Inventory (134 Tests + 1 Doc-Test)
 
 * `youtube-client-lib/src/*.rs`: 55 unit tests (cache, chapters, dearrow, download, feed, importers, local_backend, local_store, mpv_ipc, player, queue, quota, rss, sponsorblock, config, backend).
-* `youtube-client-lib/tests/coverage_tests.rs`: 17 comprehensive offline library tests (models, errors, retry 403/503, builder, `NoAuth`, local backend, player registry, MPV IPC error paths).
+* `youtube-client-lib/tests/coverage_tests.rs`: 19 comprehensive offline library tests (models, errors, retry 403/503, builder, `NoAuth`, local backend, player registry, MPV IPC error paths, DRY utils/pagination, SOLID capabilities/`MemoryConfigStore`/`Config` projections/`PlayerCapabilities`).
 * `youtube-client-lib/tests/utils.rs`: 14 utility, history, URL extraction, and directory bound tests.
 * `youtube-client-lib/tests/sanitization_tests.rs`: 5 security & Windows reserved filename tests.
 * `youtube-client-lib/tests/pagination_tests.rs`: 3 async stream pagination tests.
+* `youtube-client/src/formatters.rs`: 4 unit tests (`TableFormatter`, `JsonFormatter`, `CsvFormatter`).
 * `youtube-client/tests/cli_tests.rs`: 19 clap CLI argument parsing & mock injection tests.
 * `youtube-client/tests/command_coverage_tests.rs`: 3 exhaustive CLI command & formatter execution tests.
-* `youtube-gui/src/main.rs`: 6 unit, headless `egui` 12-view rendering, async `MockYoutubeClient` action, and domain handler tests.
-* `youtube-installer`: 3 platform, prompt, and config directory tests.
+* `youtube-gui/src/main.rs` & `views.rs`: 6 unit, headless `egui` 12-view rendering, async `MockYoutubeClient` action, and domain handler tests.
+* `youtube-installer`: 5 CLI parsing, `PlatformIntegrator`, prompt, and config directory tests.
+* Doc-tests: 1 executable quickstart test in `youtube-client-lib/src/lib.rs`.
 
 ---
 

@@ -24,29 +24,32 @@ The `youtube-client` workspace was refactored under the **SOLID** design princip
 Previously, `youtube-gui` and `youtube-client` directly constructed and held references to `Arc<YoutubeClient>`. This prevented offline unit and integration testing and tightly coupled UI logic to Google network requests.
 
 ### Solution Architecture
-1. **Composite Service Trait:**
-   Defined [`YoutubeApiService`](file:///c:/Projects/youtube-client/youtube-client-lib/src/traits/mod.rs) combining segregated service traits:
+1. **Segregated Read vs. Write Traits & Capabilities (ISP + LSP):**
+   Each domain trait in [`youtube-client-lib/src/traits/`](../youtube-client-lib/src/traits/mod.rs) is split into narrow read and write interfaces (`VideoReader`/`VideoMutator`, `SubscriptionReader`/`SubscriptionMutator`, `PlaylistReader`/`PlaylistMutator`, `CommentReader`/`CommentWriter`), composed into `YoutubeReadService` and `YoutubeApiService`:
    ```rust
+   pub trait YoutubeReadService:
+       VideoReader + SubscriptionReader + PlaylistReader + CommentReader + Send + Sync
+   {}
+
    pub trait YoutubeApiService:
        VideoService + SubscriptionService + PlaylistService + CommentService + Send + Sync
    {}
-
-   impl<T> YoutubeApiService for T where
-       T: VideoService + SubscriptionService + PlaylistService + CommentService + Send + Sync
-   {}
    ```
+   Backends advertise exact runtime support via `BackendCapabilities` (`full()`, `api_key_readonly()`, `local_privacy()`), while infrastructure ports (`ConfigStore` with `FsConfigStore`/`MemoryConfigStore`, `ExternalOpener` with `SystemOpener`, `YtDlpDownloader` implementing `MediaDownloader`) and segregated `Config` projections (`AuthConfig`, `DownloadConfig`, `PlaybackConfig`, `UiConfig`) eliminate direct global I/O coupling.
 2. **Unified `YoutubeBackend` Adapter:**
-   Introduced an enum adapter avoiding runtime trait boxing:
+   Supports live Google API, account-free Local Privacy Mode, and in-memory test doubles behind a uniform contract:
    ```rust
    pub enum YoutubeBackend {
        Live(Arc<YoutubeClient>),
+       Local(Arc<LocalPrivacyBackend>),
        Mock(MockYoutubeClient),
    }
    ```
-   Both variants implement `VideoService`, `SubscriptionService`, `PlaylistService`, `CommentService`, `MediaDownloader`, and pagination methods identically.
-3. **Pluggable Client Context & State:**
-   - CLI: [`CliContext`](file:///c:/Projects/youtube-client/youtube-client/src/commands/context.rs) provides `CliContext::with_mock(mock)`.
-   - GUI: [`AppState`](file:///c:/Projects/youtube-client/youtube-gui/src/types.rs) supports `AppState::with_mock_backend(mock)`.
+   All variants implement the segregated Reader/Mutator traits, `MediaDownloader`, `capabilities(&self) -> BackendCapabilities`, and pagination/streaming via generic `paginate_slice` / `paginate_stream`.
+3. **SRP Module Decomposition Across Crates:**
+   - `youtube-client-lib`: `utils/` split into 6 submodules (`validation`, `formatting`, `persistence`, `library_scanner`, `logging`, `ryd`); `LocalPrivacyBackend` delegates to `InvidiousClient`, `YtDlpMetadataClient`, and `FeedFilterRules`.
+   - `youtube-gui`: Unified `PlaybackController` / `HybridPlaybackController` (`playback_controller.rs`) abstracts Rodio and external MPV IPC; shell widgets extracted into `theme.rs`, `constants.rs`, and `ui/{command_palette,player_dock,queue_drawer}.rs`.
+   - `youtube-installer`: Extracted `cli.rs` and `PlatformIntegrator` (`WindowsPlatform`, `LinuxPlatform`, `MacOsPlatform`) while staying free of `youtube-client-lib`.
 
 ---
 
@@ -74,11 +77,11 @@ Media player launching was previously hardcoded via string matching on `"mpv"` a
    }
    ```
 2. **Concrete Implementations:**
-   - [`MpvPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs): Encapsulates `--start`, `--title`, `--ytdl-raw-options`.
-   - [`VlcPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs): Encapsulates `--start-time`, `--meta-title`.
-   - [`IinaPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs): Encapsulates macOS IINA flags.
-   - [`CustomExecutablePlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs): Launches arbitrary user-specified binary paths.
-   - [`SystemDefaultPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs): Launches via `open::that`.
+   - [`MpvPlayer`](../youtube-client-lib/src/player.rs): Encapsulates `--start`, `--title`, `--ytdl-raw-options`.
+   - [`VlcPlayer`](../youtube-client-lib/src/player.rs): Encapsulates `--start-time`, `--meta-title`.
+   - [`IinaPlayer`](../youtube-client-lib/src/player.rs): Encapsulates macOS IINA flags.
+   - [`CustomExecutablePlayer`](../youtube-client-lib/src/player.rs): Launches arbitrary user-specified binary paths.
+   - [`SystemDefaultPlayer`](../youtube-client-lib/src/player.rs): Launches via `open::that`.
 3. **`PlayerRegistry`:**
    Auto-discovers available players on the system and prioritizes selection according to user configuration.
 
@@ -102,9 +105,9 @@ Subscription import and export previously hardcoded ad-hoc file inspection for O
    }
    ```
 2. **Standard Strategies:**
-   - [`OpmlFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs): Parses and outputs standard OPML XML (FreeTube, NewPipe, Feedly).
-   - [`TakeoutCsvFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs): Parses Google Takeout `subscriptions.csv`.
-   - [`NewPipeJsonFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs): Parses NewPipe backup JSON format.
+   - [`OpmlFormat`](../youtube-client-lib/src/importers.rs): Parses and outputs standard OPML XML (FreeTube, NewPipe, Feedly).
+   - [`TakeoutCsvFormat`](../youtube-client-lib/src/importers.rs): Parses Google Takeout `subscriptions.csv`.
+   - [`NewPipeJsonFormat`](../youtube-client-lib/src/importers.rs): Parses NewPipe backup JSON format.
 3. **`SubscriptionFormatRegistry`:**
    Iterates through registered strategies and auto-detects format via `can_parse(...)` without user intervention.
 
@@ -117,7 +120,7 @@ In `youtube-gui`, `main.rs` contained a single 420-line monolithic `match pendin
 
 ### Solution Architecture
 1. **Domain Handlers:**
-   Decomposed action dispatching into domain modules under [`youtube-gui/src/handlers/`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/):
+   Decomposed action dispatching into domain modules under [`youtube-gui/src/handlers/`](../youtube-gui/src/handlers/):
    - `auth.rs`: Handles OAuth login, token saving, and account disconnection.
    - `navigation.rs`: Handles view history stack and routing.
    - `playback.rs`: Handles local Rodio audio dispatch, external player execution with start offsets, and browser URLs.
@@ -159,7 +162,7 @@ CLI subcommands previously intermixed network queries, error handling, column wi
    - `CsvFormatter`: RFC-4180 compliant CSV generator with quotation escaping for `Video`, `Subscription`, `Playlist`, and `Comment`.
    - `TableFormatter`: Aligned ASCII tables and summary cards.
 3. **Pure String Formatter:**
-   Added [`format_table`](file:///c:/Projects/youtube-client/youtube-client-lib/src/utils.rs), separating table layout from terminal `stdout` side effects.
+   Added [`format_table`](../youtube-client-lib/src/utils.rs), separating table layout from terminal `stdout` side effects.
 
 ---
 

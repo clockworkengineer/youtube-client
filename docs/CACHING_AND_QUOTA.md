@@ -21,7 +21,9 @@ The YouTube Data API v3 enforces a strict daily quota limit (typically **10,000 
 | **Video Rating (`rate`)** | `/youtube/v3/videos/rate` (POST) | **50 units** | Write mutation. |
 | **Subscribe / Unsubscribe (`subscribe`, `unsubscribe`, `import-subscriptions`)** | `/youtube/v3/subscriptions` (POST/DELETE) | **50 units / sub** | Write mutation (~190–200 max per day). |
 | **Playlist Mutations (`playlist-create`, `playlist-delete`, `playlist-update`, `playlist-remove-video`)** | `/youtube/v3/playlists`, `/youtube/v3/playlistItems` | **50 units** | Write mutation. |
-| **Public RSS Atom Fallback** | `https://www.youtube.com/feeds/videos.xml` | **0 units** | Completely free; zero API keys required. |
+| **Public RSS Atom Fallback / Local Mode Feeds** | `https://www.youtube.com/feeds/videos.xml` | **0 units** | Completely free; concurrent fetcher (`feed.rs`) with zero API keys required. |
+| **Local Privacy Mode (`--local` / `LocalPrivacyBackend`)** | `local_profile.json` + Invidious / `yt-dlp` | **0 units** | Full subscriptions, Watch Later, playlists, search, details, and comments with zero Google quota. |
+| **DeArrow Clickbait-Free Titles** | `https://sponsor.ajay.app/api/branding` | **0 units** | Community-curated titles (`dearrow.rs`); zero Google quota cost. |
 | **Return YouTube Dislike (RYD) Lookup** | `https://returnyoutubedislikeapi.com/votes` | **0 units** | Third-party community API; zero Google quota cost. |
 | **SponsorBlock Segment Lookup** | `https://sponsor.ajay.app/api/skipSegments` | **0 units** | Crowd-sourced API; zero Google quota cost. |
 | **Local Library, History & Downloads (`library`, `history`, `download`, `play`)** | Local disk / `yt-dlp` subprocess | **0 units** | Zero Google API quota consumption. |
@@ -32,7 +34,7 @@ Without active budget tracking and caching, desktop clients can easily exhaust t
 
 ## 2. The `QuotaTracker` Subsystem
 
-`youtube-client-lib` includes an autonomous [`QuotaTracker`](file:///c:/Projects/youtube-client/youtube-client-lib/src/quota.rs) that records API consumption locally:
+`youtube-client-lib` includes an autonomous [`QuotaTracker`](../youtube-client-lib/src/quota.rs) that records API consumption locally:
 
 ```mermaid
 graph TD
@@ -55,7 +57,7 @@ graph TD
 
 ## 3. In-Memory & Disk-Backed TTL Metadata Caching (`TtlCache` & `MetadataCache`)
 
-To eliminate redundant network calls, `youtube-client-lib` provides [`TtlCache<K, V>`](file:///c:/Projects/youtube-client/youtube-client-lib/src/cache.rs) backed by disk persistence in `cache.json`:
+To eliminate redundant network calls, `youtube-client-lib` provides [`TtlCache<K, V>`](../youtube-client-lib/src/cache.rs) backed by disk persistence in `cache.json`:
 
 ### Cache Configurations
 
@@ -87,7 +89,7 @@ https://www.youtube.com/feeds/videos.xml?channel_id=<CHANNEL_ID>
 
 ### Capabilities & Guarantees:
 * **0 Quota Consumption:** Requires zero YouTube Data API keys and zero quota units.
-* **Parsed via [`parse_youtube_rss_xml`](file:///c:/Projects/youtube-client/youtube-client-lib/src/rss.rs):** Extracts video IDs, titles, publication dates, and highest-resolution media thumbnails.
+* **Parsed via [`parse_youtube_rss_xml`](../youtube-client-lib/src/rss.rs):** Extracts video IDs, titles, publication dates, and highest-resolution media thumbnails.
 * **Automatic Fallback:** In `youtube-gui`, if the YouTube Data API returns an HTTP 403 quota exhaustion error or network failure, the application automatically falls back to public RSS feeds to keep channel video browsing functional.
 
 ---

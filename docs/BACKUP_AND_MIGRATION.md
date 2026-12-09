@@ -21,13 +21,14 @@ This guide explains how to export, import, back up, and migrate your YouTube sub
 
 ## Supported Subscription Formats
 
-The workspace includes a pluggable [`SubscriptionFormatRegistry`](../youtube-client-lib/src/importers.rs) in `youtube-client-lib` that automatically detects, parses, and serializes three industry-standard subscription formats:
+The workspace includes a pluggable [`SubscriptionFormatRegistry`](../youtube-client-lib/src/importers.rs) in `youtube-client-lib` that automatically detects, parses, and serializes four industry-standard subscription formats:
 
 | Format Name | Strategy Struct | Format Flag (`-f`) | File Extensions | Compatible Applications | Export Supported | Import Supported |
 | :--- | :--- | :---: | :---: | :--- | :---: | :---: |
 | **OPML 2.0 XML** | [`OpmlFormat`](../youtube-client-lib/src/importers.rs) | `opml` | `.opml`, `.xml` | FreeTube, NewPipe, Thunderbird, Feedly, Inoreader, NetNewsWire | ✓ Yes | ✓ Yes |
 | **Google Takeout CSV** | [`TakeoutCsvFormat`](../youtube-client-lib/src/importers.rs) | `csv` | `.csv` | Google Takeout (`subscriptions.csv`) | ✓ Yes | ✓ Yes |
 | **NewPipe JSON** | [`NewPipeJsonFormat`](../youtube-client-lib/src/importers.rs) | `json` | `.json` | NewPipe (Android), PipePipe, LibreTube | ✓ Yes | ✓ Yes |
+| **FreeTube DB (NDJSON)** | [`FreeTubeDbFormat`](../youtube-client-lib/src/importers.rs) | `freetube` | `.db` | FreeTube (`profiles.db` / exported profile backups) | ✓ Yes | ✓ Yes |
 
 Each parsed channel produces a normalized [`SubscriptionItem`](../youtube-client-lib/src/importers.rs) containing:
 * `channel_id`: The canonical 24-character YouTube channel ID (`UC...`).
@@ -51,6 +52,9 @@ youtube-client export-subscriptions --format csv --output subscriptions.csv
 
 # Export to NewPipe JSON backup format
 youtube-client export-subscriptions --format json --output newpipe_backup.json
+
+# Export to FreeTube .db (NDJSON) format (also works with --local)
+youtube-client export-subscriptions --format freetube --output freetube_backup.db
 ```
 
 * **How it works:** Automatically paginates through your entire subscription list (`50 channels` per page) and serializes every channel using the selected format strategy in [`SubscriptionFormatRegistry`](../youtube-client-lib/src/importers.rs).

@@ -1,9 +1,13 @@
 //! # Pluggable Backend Provider for YouTube Services
 //!
-//! Provides [`YoutubeBackend`], an interchangeable service adapter that can wrap either
-//! a live Google API client ([`YoutubeClient`]) or an in-memory mock ([`MockYoutubeClient`]).
+//! Provides [`YoutubeBackend`], an interchangeable service adapter wrapping a live Google API
+//! client ([`YoutubeClient`]), an account-free zero-quota [`LocalPrivacyBackend`], or an
+//! in-memory mock ([`MockYoutubeClient`]), with runtime capability discovery via
+//! [`BackendCapabilities`].
 //!
-//! Implements [`VideoService`], [`SubscriptionService`], [`PlaylistService`], [`CommentService`],
+//! Implements the segregated reader/mutator traits (`VideoReader`/`VideoMutator`,
+//! `SubscriptionReader`/`SubscriptionMutator`, `PlaylistReader`/`PlaylistMutator`,
+//! `CommentReader`/`CommentWriter`), [`MediaDownloader`], [`YoutubeReadService`](crate::traits::YoutubeReadService),
 //! and [`YoutubeApiService`](crate::traits::YoutubeApiService).
 
 use std::sync::Arc;

@@ -54,7 +54,7 @@ pub fn paginate_slice<T: Clone>(all: &[T], max_results: u32, page_token: Option<
     Page::new(items, next_token)
 }
 
-/// Convert any paginated async closure `(Option<String>) -> Result<Page<T>>` into a pinned [`BoxStream`].
+/// Convert any paginated async closure `(Option<String>) -> Result<Page<T>>` into a pinned [`crate::client::BoxStream`].
 pub fn paginate_stream<'a, T, F, Fut>(
     fetch_page: F,
 ) -> crate::client::BoxStream<'a, crate::error::Result<T>>

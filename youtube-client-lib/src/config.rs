@@ -42,7 +42,7 @@ pub struct Config {
     pub sponsorblock_categories: Option<Vec<String>>,
     /// Run in account-free Local Privacy Mode (zero Google OAuth / zero YouTube Data API quota)
     pub local_mode: Option<bool>,
-    /// Optional Invidious instance base URL for zero-quota search & comments (e.g. "https://inv.nadeko.net")
+    /// Optional Invidious instance base URL for zero-quota search & comments (e.g. `<https://inv.nadeko.net>`)
     pub invidious_instance: Option<String>,
     /// Hide YouTube Shorts from feeds and search results
     pub hide_shorts: Option<bool>,

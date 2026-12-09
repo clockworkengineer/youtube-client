@@ -9,7 +9,7 @@ This guide provides setup instructions, testing conventions, mocking architectur
 1. [Development Environment Setup](#development-environment-setup)
 2. [Building the Workspace](#building-the-workspace)
 3. [Testing Strategy & Test Suites](#testing-strategy--test-suites)
-   - [Overview of the 86 Passing Tests](#overview-of-the-86-passing-tests)
+   - [Overview of the 134+ Passing Tests](#overview-of-the-134-passing-tests)
    - [In-Memory Mocking & `YoutubeBackend` Injection](#in-memory-mocking--youtubebackend-injection)
    - [OutputFormatter Testing](#outputformatter-testing)
    - [GUI Usability & State Unit Testing](#gui-usability--state-unit-testing)
@@ -22,7 +22,7 @@ This guide provides setup instructions, testing conventions, mocking architectur
 ## Development Environment Setup
 
 ### Required Tools
-* **Rust Toolchain:** Stable 1.80+ (`rustup default stable`).
+* **Rust Toolchain:** Stable **1.85+** (Edition 2024, `rustup default stable`).
 * **Components:** `rustfmt` and `clippy`:
   ```bash
   rustup component add rustfmt clippy
@@ -56,31 +56,20 @@ cargo build -p youtube-installer
 
 The workspace employs an exhaustive testing hierarchy combining isolated unit tests, in-memory simulated mocks, end-to-end CLI command parser validations, GUI state/usability tests, and format serialization tests.
 
-### Overview of the 86 Passing Tests
+### Overview of the 134+ Passing Tests
 
-The test matrix consists of **86 passing tests** with **0 network or live credential dependencies**:
+The test matrix consists of **134 automated tests + 1 doc-test** with **0 network or live credential dependencies** (see [Test Coverage Report](TEST_COVERAGE.md) for the complete per-file `cargo-llvm-cov` breakdown):
 
-* **`youtube-client-lib` (35 unit tests):**
-  - `QuotaTracker` cost calculation, daily UTC rollover, and atomic disk persistence.
-  - `TtlCache` & `MetadataCache` insertion, expiration, pruning, and disk reload.
-  - `PlayOptions` fluent builder and `PlayerRegistry` auto-discovery.
-  - Multi-format `SubscriptionFormatRegistry` (OPML XML, Google Takeout CSV, NewPipe JSON) detection, parsing, and serialization.
-  - `sponsorblock` segment parsing and MPV `edl://` URL construction.
-  - Public YouTube Atom/RSS XML parser (`parse_youtube_rss_xml`).
-  - Exponential backoff retry logic (`retry_api_call`), filename sanitization, token cache scope checks, and window state serialization.
-* **`youtube-client` Binary Unit Tests (13 tests):**
-  - `JsonFormatter`, `CsvFormatter`, `TableFormatter`, and paginated `Page<T>` token layout.
-  - Video ID extraction, filename sanitization, Return YouTube Dislike (RYD) deserialization, downloads directory scanner (`scan_downloads_dir`), and `playback_positions.json` persistence.
-* **`youtube-client` Integration Tests (`tests/` — 28 tests):**
-  - `cli_tests.rs` (22 tests): Clap `debug_assert`, parser validation across all **23 CLI subcommands** (`search` filters, `download` resolution/bitrate, `export-subscriptions`, `import-subscriptions`, `playlist-remove-video`, `playlist-update`, `library`, `history`), and mock backend command execution.
-  - `sanitization_tests.rs` (5 tests): Windows reserved names (`CON`, `PRN`, `NUL`), length truncation, leading dashes, Unicode, and path traversal prevention.
-  - `pagination_tests.rs` (1 test): Multi-page lifecycle and resumption token chaining.
-* **`youtube-gui` Unit Tests (7 tests):**
-  - `diagnose_error` classification across OAuth/401, Quota/403, missing `yt-dlp`/`ffmpeg`, cookie verification, and network timeout categories.
-  - `format_relative_time` (`Just now`, `5m ago`, `2h ago`, `3d ago`) and `format_bytes` (`B`, `KB`, `MB`, `GB`) formatting.
-  - `AppState::with_mock_backend` initialization, `navigate_to` view history stack management, and `push_recent_search` deduplication & capacity capping.
-* **`youtube-installer` Unit Tests (2 tests):**
-  - Linux shell `PATH` export line generation and platform default installation directory resolution.
+* **`youtube-client-lib` Unit & Integration Tests (96 tests):**
+  - 55 unit tests covering `QuotaTracker`, `TtlCache` / `MetadataCache`, `PlayOptions` & `PlayerRegistry`, `SubscriptionFormatRegistry` (OPML, Takeout CSV, NewPipe JSON, FreeTube `.db`), `sponsorblock`, `dearrow`, `chapters`, `queue`, `feed`, `local_store`, `local_backend`, `rss`, `mpv_ipc`, `download`, `retry`, and `config`.
+  - 19 integration tests in `tests/coverage_tests.rs` (including SOLID `BackendCapabilities`, `MemoryConfigStore`, `Config` projections, `PlayerCapabilities`, `paginate_slice`, and shared `utils/*` helpers), 14 in `tests/utils.rs`, 5 in `tests/sanitization_tests.rs`, and 3 in `tests/pagination_tests.rs`.
+* **`youtube-client` CLI Tests (26 tests):**
+  - 4 formatter unit tests (`TableFormatter`, `JsonFormatter`, `CsvFormatter`, `OutputFormat`).
+  - 19 CLI parser & mock execution tests (`tests/cli_tests.rs`) + 3 exhaustive command/local-mode coverage tests (`tests/command_coverage_tests.rs`).
+* **`youtube-gui` Unit & Headless Render Tests (6 tests):**
+  - Headless rendering of all **12 GUI views** via `egui::Context::run`, full domain handler dispatch, async mock action tests, `AppState` & theme tests, `diagnose_error`, and progress parsing.
+* **`youtube-installer` Unit Tests (5 tests):**
+  - CLI argument parsing (`cli.rs`), `PlatformIntegrator` selection, Linux shell `PATH` export line, global config dir, and default install dir resolution.
 * **Doc-tests (1 test):**
   - Executable quickstart verification in `youtube-client-lib/src/lib.rs`.
 
@@ -93,7 +82,7 @@ cargo test --workspace
 
 ### In-Memory Mocking & `YoutubeBackend` Injection
 
-`youtube-client-lib` provides [`MockYoutubeClient`](file:///c:/Projects/youtube-client/youtube-client-lib/src/testing/mod.rs), an in-memory test double implementing `YoutubeApiService`.
+`youtube-client-lib` provides [`MockYoutubeClient`](../youtube-client-lib/src/testing/mod.rs), an in-memory test double implementing `YoutubeApiService`.
 
 #### Testing CLI Commands with Mock Backend
 You can test CLI commands end-to-end without network access using `CliContext::with_mock`:
@@ -133,7 +122,7 @@ assert!(state.backend.is_mock());
 
 ### OutputFormatter Testing
 
-Formatters implement the [`OutputFormatter<T>`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs) trait, allowing pure string assertion tests without stdout capture:
+Formatters implement the [`OutputFormatter<T>`](../youtube-client/src/formatters.rs) trait, allowing pure string assertion tests without stdout capture:
 
 ```rust
 use youtube_client::formatters::{OutputFormatter, TableFormatter};
@@ -164,7 +153,7 @@ fn test_video_table_formatter() {
 
 ### GUI Usability & State Unit Testing
 
-Usability helpers in [`youtube-gui/src/views.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/views.rs) and state transitions in [`youtube-gui/src/types.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/types.rs) are pure functions testable without launching an OpenGL/winit window:
+Usability helpers in [`youtube-gui/src/views.rs`](../youtube-gui/src/views.rs) and state transitions in [`youtube-gui/src/types.rs`](../youtube-gui/src/types.rs) are pure functions testable without launching an OpenGL/winit window:
 
 ```rust
 use youtube_gui::views::{diagnose_error, format_bytes};
@@ -203,11 +192,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## SOLID & Usability Contribution Standards
 
 When adding new features or refactoring existing modules:
-1. **Single Responsibility (SRP):** Keep domain handlers focused. Place new UI actions into [`youtube-gui/src/handlers/`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/) and new views into [`youtube-gui/src/views/`](file:///c:/Projects/youtube-client/youtube-gui/src/views/), not in `main.rs`.
+1. **Single Responsibility (SRP):** Keep domain handlers focused. Place new UI actions into [`youtube-gui/src/handlers/`](../youtube-gui/src/handlers/) and new views into [`youtube-gui/src/views/`](../youtube-gui/src/views/), not in `main.rs`.
 2. **Open/Closed (OCP):**
-   - Add new media players by implementing [`MediaPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs).
-   - Add new subscription file formats by implementing [`SubscriptionFormat`](file:///c:/Projects/youtube-client/youtube-client-lib/src/importers.rs).
-   - Add new terminal formats by implementing [`OutputFormatter<T>`](file:///c:/Projects/youtube-client/youtube-client/src/formatters.rs).
+   - Add new media players by implementing [`MediaPlayer`](../youtube-client-lib/src/player.rs).
+   - Add new subscription file formats by implementing [`SubscriptionFormat`](../youtube-client-lib/src/importers.rs).
+   - Add new terminal formats by implementing [`OutputFormatter<T>`](../youtube-client/src/formatters.rs).
 3. **Liskov Substitution (LSP):** Ensure any new operations added to `YoutubeApiService` are implemented identically by both `YoutubeClient` and `MockYoutubeClient`.
 4. **Interface Segregation (ISP):** Group view rendering data into cohesive context objects (like `VideoDetailsContext`).
 5. **Dependency Inversion (DIP):** Consumer crates must depend on `YoutubeBackend` or service traits, never on concrete Google API network structs.

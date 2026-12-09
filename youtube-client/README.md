@@ -12,7 +12,8 @@ A feature-rich command-line interface for querying YouTube Data API v3, managing
 
 * **23 Subcommands:** Exhaustive coverage of YouTube API v3 and local library/history operations directly from the terminal.
 * **Advanced Search & Download Filters:** Filter searches by sort order (`--order`), duration (`--duration`), and content type (`--type`); constrain downloads by video resolution (`--resolution 1080p`) and audio bitrate (`--audio-quality 320`).
-* **Subscription Backup & Migration:** Export and import subscriptions across OPML 2.0 XML, Google Takeout CSV, and NewPipe JSON (`export-subscriptions`, `import-subscriptions`).
+* **Local Privacy Mode (`--local` / `YOUTUBE_LOCAL_MODE`):** Run completely without Google OAuth or API quota using `local_profile.json`, concurrent RSS feeds, Invidious, and `yt-dlp`.
+* **Subscription Backup & Migration:** Export and import subscriptions across OPML 2.0 XML, Google Takeout CSV, NewPipe JSON, and **FreeTube `.db`** (`export-subscriptions`, `import-subscriptions`).
 * **Offline Media Library & Watch History:** Inspect local downloaded audio/video files (`library --audio-only`) and manage watch progress history (`history --limit 10`, `--remove`, `--clear`).
 * **Pluggable Output Formatters:** Decoupled `OutputFormatter<T>` engine supporting aligned terminal tables, pretty JSON (`--json`), and CSV export.
 * **Zero-OAuth API Key & Headless Device-Code Login:** Query public endpoints with `--api-key` or authenticate over SSH with `login --device-code`.
@@ -61,4 +62,5 @@ youtube-client completions bash > ~/.local/share/bash-completion/completions/you
 * [CLI Reference Manual (23 Subcommands)](../docs/CLI_REFERENCE.md)
 * [Subscription Backup & Migration Guide](../docs/BACKUP_AND_MIGRATION.md)
 * [Configuration & Secrets Guide](../docs/CONFIGURATION.md)
-* [SOLID Architecture](../docs/solid_ARCHITECTURE.md)
+* [Local Privacy Mode Guide](../docs/LOCAL_PRIVACY_MODE.md)
+* [SOLID Architecture](../docs/SOLID_ARCHITECTURE.md)

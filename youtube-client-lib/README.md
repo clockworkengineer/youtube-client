@@ -10,11 +10,12 @@ A modular, asynchronous Rust library for interacting with the YouTube Data API v
 
 ## Features
 
-* **SOLID Clean Architecture:** Engineered around segregated service traits (`VideoService`, `SubscriptionService`, `PlaylistService`, `CommentService`, `MediaDownloader`) and a unified `YoutubeBackend` adapter.
-* **Pluggable Media Players:** Unified [`MediaPlayer`](src/player.rs) trait and auto-detecting [`PlayerRegistry`](src/player.rs) supporting MPV (with `--force-window=immediate` and native `edl://` SponsorBlock URLs), VLC, IINA, custom binaries, and system defaults.
-* **SponsorBlock & MPV IPC Integration:** Crowd-sourced skip segment lookups ([`sponsorblock.rs`](src/sponsorblock.rs)) and bi-directional MPV IPC control over Windows named pipes and Unix sockets ([`mpv_ipc.rs`](src/mpv_ipc.rs)).
-* **Quality-Controlled Downloads & Cooperative Cancellation:** [`DownloadOptions`](src/download.rs) supporting target video resolutions (`2160p`..`360p`), audio bitrates (`320`..`128` kbps), structured `DownloadProgress` events, and `CancellationToken` aborting.
-* **Subscription Interoperability:** Multi-format strategy engine ([`importers.rs`](src/importers.rs)) supporting OPML 2.0 XML, Google Takeout CSV (`subscriptions.csv`), and NewPipe JSON.
+* **SOLID Clean Architecture:** Engineered around segregated read/write service traits (`VideoReader`/`VideoMutator`, `SubscriptionReader`/`SubscriptionMutator`, `PlaylistReader`/`PlaylistMutator`, `CommentReader`/`CommentWriter`, `YoutubeReadService`), `BackendCapabilities`, `ConfigStore` (`FsConfigStore`/`MemoryConfigStore`), `ExternalOpener`, segregated `Config` projections, `YtDlpDownloader`, and a unified `YoutubeBackend` adapter.
+* **Local Privacy Mode (Zero-Account / Zero-Quota):** `LocalPrivacyBackend`, `LocalProfileStore` (`local_profile.json`), `FeedFilterRules`, concurrent Atom/RSS feeds (`feed.rs`), `InvidiousClient`, and `YtDlpMetadataClient`.
+* **Pluggable Media Players:** Unified [`MediaPlayer`](src/player.rs) trait with `PlayerCapabilities`, extensible `PlayerArgStrategy` (`MpvArgStrategy`, `VlcArgStrategy`), and auto-detecting [`PlayerRegistry`](src/player.rs) supporting MPV (with `--force-window=immediate` and native `edl://` SponsorBlock URLs), VLC, IINA, custom binaries, and system defaults.
+* **SponsorBlock, DeArrow, Chapters, Queue & MPV IPC:** Crowd-sourced skip segment lookups ([`sponsorblock.rs`](src/sponsorblock.rs)), DeArrow clickbait-free titles ([`dearrow.rs`](src/dearrow.rs)), description/comment timestamp parsing ([`chapters.rs`](src/chapters.rs)), `PlaybackQueue` ([`queue.rs`](src/queue.rs)), and bi-directional MPV IPC ([`mpv_ipc.rs`](src/mpv_ipc.rs)).
+* **Quality-Controlled Downloads & Cooperative Cancellation:** [`DownloadOptions`](src/download.rs) supporting target video resolutions (`2160p`..`360p`), audio bitrates (`320`..`128` kbps), embedded subtitles/metadata, SponsorBlock removal, proxy URLs, structured `DownloadProgress` events, and `CancellationToken` aborting.
+* **Subscription Interoperability:** Multi-format strategy engine ([`importers.rs`](src/importers.rs)) supporting OPML 2.0 XML, Google Takeout CSV (`subscriptions.csv`), NewPipe JSON, and **FreeTube `.db` NDJSON** (`FreeTubeDbFormat`).
 * **Resilient API Budgeting:** Local [`QuotaTracker`](src/quota.rs) tracking daily 10,000-unit usage with daily UTC rollover and atomic persistence.
 * **Zero-Quota RSS Fallback:** Public Atom/RSS feed parser (`quick-xml`) for browsing channel uploads without API keys or quota consumption.
 * **In-Memory & Disk-Backed TTL Caching:** [`TtlCache`](src/cache.rs) and `MetadataCache` providing configurable expiration for video metadata (30m) and channel profiles (2h) across runs.
@@ -32,7 +33,8 @@ A modular, asynchronous Rust library for interacting with the YouTube Data API v
 | `importers` | No | Enables OPML XML, Google Takeout CSV, and NewPipe JSON subscription importers/exporters. |
 | `sponsorblock` | No | Enables SponsorBlock segment fetching and native MPV `edl://` URL generation. |
 | `ipc` | No | Enables bi-directional MPV IPC over Windows named pipes and Unix domain sockets. |
-| `full` | No | Enables all optional modules (`audio`, `download`, `importers`, `sponsorblock`, `ipc`). |
+| `testing` | No | Enables in-memory `MockYoutubeClient` test doubles for downstream crates. |
+| `full` | No | Enables all optional modules (`audio`, `download`, `importers`, `sponsorblock`, `ipc`, `testing`). |
 
 ```toml
 [dependencies]
@@ -69,7 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 For full architectural details, see the workspace documentation:
 * [Architecture Specification](../docs/ARCHITECTURE.md)
-* [SOLID Architecture](../docs/solid_ARCHITECTURE.md)
+* [SOLID Architecture](../docs/SOLID_ARCHITECTURE.md)
+* [Local Privacy Mode Guide](../docs/LOCAL_PRIVACY_MODE.md)
 * [Video & Audio Playback Architecture](../docs/VIDEO_PLAYBACK.md)
 * [API Quota & Caching Guide](../docs/CACHING_AND_QUOTA.md)
 * [Configuration Guide](../docs/CONFIGURATION.md)

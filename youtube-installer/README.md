@@ -12,6 +12,7 @@ A standalone system installation, health verification, and uninstallation utilit
 * **Unattended Automated Mode (`--yes`):** Fully non-interactive deployments for headless systems, Docker containers, and automated setup scripts.
 * **Health Verification (`--verify`):** Comprehensive integrity checks verifying binary executability, clap command line arguments, icons, and configuration accessibility.
 * **Clean Uninstallation (`--uninstall`):** Deletes binaries, icons, system shortcuts, and unregisters from user `PATH` and Windows Add/Remove Programs.
+* **Lightweight SOLID Architecture:** Structured around `cli.rs` and the `PlatformIntegrator` trait (`WindowsPlatform`, `LinuxPlatform`, `MacOsPlatform`) with minimal dependencies (`anyhow`, `serde_json` — intentionally avoiding `youtube-client-lib` to keep the release binary ~483 KB).
 
 ---
 

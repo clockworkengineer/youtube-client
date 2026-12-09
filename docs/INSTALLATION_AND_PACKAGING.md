@@ -20,7 +20,7 @@ This guide explains how to build, install, verify, package, and uninstall the Yo
 
 ## Prerequisites
 
-* **Rust Toolchain:** Stable Rust (1.80+) and Cargo (for building from source).
+* **Rust Toolchain:** Stable Rust (**1.85+**, Edition 2024) and Cargo (for building from source).
 * **C Compiler / Build Essentials:**
   * **Windows:** MSVC C++ build tools (Visual Studio or Build Tools for Visual Studio).
   * **Linux:** `build-essential`, `pkg-config`, `libasound2-dev` (for Rodio audio).
@@ -35,7 +35,7 @@ This guide explains how to build, install, verify, package, and uninstall the Yo
 
 ### Option A: Inno Setup Windows Installer (`setup.exe`)
 
-For Windows users, the repository provides an Inno Setup script ([`dist/windows/setup.iss`](file:///c:/Projects/youtube-client/dist/windows/setup.iss)) that compiles a single-file, professional installer: `youtube-client-setup-0.3.0.exe`.
+For Windows users, the repository provides an Inno Setup script ([`dist/windows/setup.iss`](../dist/windows/setup.iss)) that compiles a single-file, professional installer: `youtube-client-setup-0.3.0.exe`.
 
 #### Features:
 * Automatic architecture detection (x86_64).
@@ -59,7 +59,7 @@ For Windows users, the repository provides an Inno Setup script ([`dist/windows/
 
 ### Option B: Native `youtube-installer` Utility
 
-The repository includes a dedicated cross-platform installer crate (`youtube-installer`):
+The repository includes a dedicated, minimal-dependency cross-platform installer crate (`youtube-installer`, structured with `cli.rs` and the `PlatformIntegrator` trait — intentionally avoiding `youtube-client-lib` to keep the release binary ~483 KB):
 
 #### 1. Interactive Installation
 ```bash
@@ -81,7 +81,7 @@ cargo run --bin youtube-installer -- --yes --target-dir "C:\Tools\YouTubeClient"
 
 ### Option C: GitHub Actions Pre-Compiled Releases
 
-The project includes an automated release workflow ([`.github/workflows/release.yml`](file:///c:/Projects/youtube-client/.github/workflows/release.yml)) triggered on version tags (`v*`):
+The project includes an automated release workflow ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) triggered on version tags (`v*`):
 * Compiles release binaries across `windows-latest`, `ubuntu-latest`, and `macos-latest`.
 * Packages portable `.zip` archives containing `youtube-client`, `youtube-gui`, `youtube-installer`, and documentation.
 * Compiles `youtube-client-setup-<version>.exe` on Windows.
@@ -147,7 +147,7 @@ The root `Cargo.toml` specifies aggressive size and performance optimizations fo
 
 ```toml
 [profile.release]
-opt-level = "s"     # Optimize for size while maintaining speed
+opt-level = "z"     # Optimize aggressively for binary size
 lto = true          # Link-Time Optimization across crates
 codegen-units = 1   # Single code generation unit for maximum dead-code elimination
 panic = "abort"     # Remove unwinding tables for smaller binary footprint

@@ -10,7 +10,7 @@ The YouTube Client suite provides four complementary avenues for consuming media
 
 ## 1. Pluggable Media Player Architecture (`MediaPlayer` & `PlayerRegistry`)
 
-Rather than relying on hardcoded process invocations, external player dispatching is governed by the Open/Closed Principle via the [`MediaPlayer`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs) trait:
+Rather than relying on hardcoded process invocations, external player dispatching is governed by the Open/Closed Principle via the [`MediaPlayer`](../youtube-client-lib/src/player.rs) trait:
 
 ```rust
 pub struct PlayOptions {
@@ -26,9 +26,16 @@ pub trait MediaPlayer: Send + Sync {
     fn id(&self) -> &str;
     fn display_name(&self) -> &str;
     fn is_available(&self) -> bool;
+    fn capabilities(&self) -> PlayerCapabilities { PlayerCapabilities::default() }
     fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<std::process::Child, String>;
 }
 ```
+
+### Capabilities, Argument Strategies & Unified GUI Transport
+* **`PlayerCapabilities` (LSP):** Each `MediaPlayer` advertises `supports_edl`, `supports_ipc`, `supports_cookies`, `supports_start_time`, and `supports_title` so callers never guess which `PlayOptions` are honored.
+* **`PlayerArgStrategy` (OCP):** `CustomExecutablePlayer` delegates CLI flag assembly to registered strategies (`MpvArgStrategy`, `VlcArgStrategy`, or custom strategies via `with_strategy(...)`).
+* **`HybridPlaybackController` (`youtube-gui/src/playback_controller.rs`):** Unifies in-process **Rodio** audio playback (with `0.5x`–`2.0x` speed control and automatic SponsorBlock segment skipping) and external **MPV IPC** bi-directional sync (`MpvIpcClient` pause/seek/speed/volume/position) behind a single `PlaybackController` trait.
+* **Pro `DownloadOptions` (`youtube-client-lib/src/download.rs` & `YtDlpDownloader`):** Supports `embed_subtitles`, `embed_metadata`, `sponsorblock_mark`, `sponsorblock_remove`, and HTTP/SOCKS5 `proxy` URLs.
 
 ### Supported Media Players
 
@@ -45,7 +52,7 @@ pub trait MediaPlayer: Send + Sync {
 
 ### Player Discovery Hierarchy
 
-When streaming a video, [`PlayerRegistry`](file:///c:/Projects/youtube-client/youtube-client-lib/src/player.rs) selects a player according to:
+When streaming a video, [`PlayerRegistry`](../youtube-client-lib/src/player.rs) selects a player according to:
 
 ```mermaid
 graph TD
@@ -59,7 +66,7 @@ graph TD
 
 ## 2. SponsorBlock Integration & MPV EDL Skipping (`sponsorblock.rs`)
 
-`youtube-client-lib` integrates natively with the crowd-sourced [SponsorBlock API](https://sponsor.ajay.app/) via [`youtube-client-lib/src/sponsorblock.rs`](file:///c:/Projects/youtube-client/youtube-client-lib/src/sponsorblock.rs):
+`youtube-client-lib` integrates natively with the crowd-sourced [SponsorBlock API](https://sponsor.ajay.app/) via [`youtube-client-lib/src/sponsorblock.rs`](../youtube-client-lib/src/sponsorblock.rs):
 
 1. **Zero-Quota Segment Lookup:** Queries `https://sponsor.ajay.app/api/skipSegments?videoID=<ID>&categories=[...]` asynchronously (`0` YouTube quota units).
 2. **Supported Categories:**
@@ -80,7 +87,7 @@ graph TD
 
 ## 3. Direct Audio Streaming (`🎧 Listen`) & Rodio Engine
 
-`youtube-gui` features a native hardware-accelerated audio engine (`youtube-gui/src/player.rs`) running on a dedicated OS thread via `rodio`, paired with an asynchronous stream extractor in [`youtube-gui/src/handlers/playback.rs`](file:///c:/Projects/youtube-client/youtube-gui/src/handlers/playback.rs):
+`youtube-gui` features a native hardware-accelerated audio engine (`youtube-gui/src/player.rs`) running on a dedicated OS thread via `rodio`, paired with an asynchronous stream extractor in [`youtube-gui/src/handlers/playback.rs`](../youtube-gui/src/handlers/playback.rs):
 
 ```mermaid
 sequenceDiagram

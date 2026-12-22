@@ -474,6 +474,66 @@ pub fn handle_playback_action(
             }
             true
         }
+        PendingAction::PlayPlaylist {
+            videos,
+            is_audio,
+            replace_queue,
+        } => {
+            if videos.is_empty() {
+                return true;
+            }
+            let first_to_play = {
+                let mut s = lock_state(state);
+                if *replace_queue {
+                    s.queue.clear();
+                }
+                for v in videos {
+                    let local_path = match s.downloads.get(&v.id) {
+                        Some(youtube_client_lib::utils::DownloadStatus::Finished(p))
+                            if p.exists() =>
+                        {
+                            let is_mp3 = p
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+                            if *is_audio == is_mp3 {
+                                Some(p.clone())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    let mut item = youtube_client_lib::QueueItem::from_video(v, *is_audio);
+                    item.local_path = local_path;
+                    s.queue.push_back(item);
+                }
+                if *replace_queue {
+                    let total = s.queue.len();
+                    s.show_queue_drawer = true;
+                    s.set_toast(
+                        format!(
+                            "Playing playlist ({total} {} queued)",
+                            if *is_audio { "tracks" } else { "videos" }
+                        ),
+                        false,
+                    );
+                    s.queue.pop_next()
+                } else {
+                    let added = videos.len();
+                    let total = s.queue.len();
+                    s.set_toast(
+                        format!("Added {added} videos to queue (total: {total})"),
+                        false,
+                    );
+                    None
+                }
+            };
+            if let Some(first) = first_to_play {
+                play_queue_item(first, state, audio_tx, ctx);
+            }
+            true
+        }
         PendingAction::PlayNextInQueue => {
             let next_opt = {
                 let mut s = lock_state(state);
@@ -609,6 +669,7 @@ fn spawn_mpv_ipc_sync_loop(
         let mut connected_once = false;
         let mut failed_polls = 0u32;
         let mut last_save = std::time::Instant::now();
+        let mut eof_dispatched_for_vid: Option<String> = None;
 
         // Give MPV up to ~10 seconds to create the IPC pipe on initial launch
         for _ in 0..20 {
@@ -665,7 +726,7 @@ fn spawn_mpv_ipc_sync_loop(
                         .unwrap_or_else(|| video_id.clone());
 
                     s.record_playback_progress(
-                        active_vid,
+                        active_vid.clone(),
                         pos,
                         dur,
                         Some(title.clone()),
@@ -677,10 +738,16 @@ fn spawn_mpv_ipc_sync_loop(
                         s.save_playback_positions();
                     }
 
+                    if !eof && eof_dispatched_for_vid.as_deref() != Some(active_vid.as_str()) {
+                        eof_dispatched_for_vid = None;
+                    }
+
                     if eof
+                        && eof_dispatched_for_vid.as_deref() != Some(active_vid.as_str())
                         && (!s.queue.is_empty()
                             || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off)
                     {
+                        eof_dispatched_for_vid = Some(active_vid);
                         s.pending_auto_action = Some(PendingAction::PlayNextInQueue);
                     }
                     ctx.request_repaint();
@@ -688,9 +755,15 @@ fn spawn_mpv_ipc_sync_loop(
                 Err(_) => {
                     failed_polls += 1;
                     if failed_polls >= 4 {
-                        // MPV window was closed by user; finalize progress & clear dock
+                        // MPV process exited; auto-advance if it reached near the end of the track
                         let mut s = lock_state(&state);
                         if s.player_state.mpv_pipe_path.as_deref() == Some(pipe_path.as_str()) {
+                            let pos = s.player_state.position_secs;
+                            let dur = s.player_state.duration_secs;
+                            let reached_end = dur > 0.0 && pos >= dur - 5.0;
+                            let has_next = !s.queue.is_empty()
+                                || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
+
                             s.save_playback_positions();
                             s.player_state.is_external_mpv = false;
                             s.player_state.mpv_pipe_path = None;
@@ -699,6 +772,9 @@ fn spawn_mpv_ipc_sync_loop(
                             s.player_state.current_video_id = None;
                             s.player_state.position_secs = 0.0;
                             s.player_state.duration_secs = 0.0;
+                            if reached_end && has_next {
+                                s.pending_auto_action = Some(PendingAction::PlayNextInQueue);
+                            }
                             ctx.request_repaint();
                         }
                         return;

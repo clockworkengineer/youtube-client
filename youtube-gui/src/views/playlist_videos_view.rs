@@ -18,7 +18,7 @@ pub fn render_playlist_videos_view(
 ) -> Option<PendingAction> {
     let mut action = None;
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .button("⬅ Back")
             .on_hover_text("Return to Playlists (Esc / Alt+Left)")
@@ -55,6 +55,51 @@ pub fn render_playlist_videos_view(
         }
         if let Some(Ok(vids)) = videos {
             if !vids.is_empty() {
+                if ui
+                    .button(
+                        egui::RichText::new("▶ Play All")
+                            .strong()
+                            .color(egui::Color32::from_rgb(120, 235, 140)),
+                    )
+                    .on_hover_text(
+                        "Queue all videos in this playlist and start playing immediately (auto-plays next)",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::PlayPlaylist {
+                        videos: vids.as_ref().clone(),
+                        is_audio: false,
+                        replace_queue: true,
+                    });
+                }
+                if ui
+                    .button(
+                        egui::RichText::new("🎧 Play All (Audio)")
+                            .strong()
+                            .color(egui::Color32::from_rgb(130, 200, 255)),
+                    )
+                    .on_hover_text(
+                        "Queue all tracks as background audio and start listening immediately (auto-plays next)",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::PlayPlaylist {
+                        videos: vids.as_ref().clone(),
+                        is_audio: true,
+                        replace_queue: true,
+                    });
+                }
+                if ui
+                    .button("+ Queue All")
+                    .on_hover_text("Append all videos in this playlist to the Up Next queue")
+                    .clicked()
+                {
+                    action = Some(PendingAction::PlayPlaylist {
+                        videos: vids.as_ref().clone(),
+                        is_audio: false,
+                        replace_queue: false,
+                    });
+                }
                 if ui
                     .button("📥 Download All (MP4)")
                     .on_hover_text(

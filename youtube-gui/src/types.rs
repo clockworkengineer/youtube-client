@@ -456,6 +456,11 @@ pub enum PendingAction {
         item: youtube_client_lib::QueueItem,
         play_next: bool,
     },
+    PlayPlaylist {
+        videos: Vec<Video>,
+        is_audio: bool,
+        replace_queue: bool,
+    },
     PlayNextInQueue,
     PlayPrevInQueue,
     RemoveFromQueue {

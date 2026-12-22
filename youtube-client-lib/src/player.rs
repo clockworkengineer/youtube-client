@@ -281,8 +281,40 @@ pub struct MpvPlayer {
 
 impl MpvPlayer {
     pub fn new() -> Self {
-        let executable = find_executable("mpv");
-        Self { executable }
+        #[cfg(target_os = "windows")]
+        let mut candidates = vec![
+            PathBuf::from("mpv"),
+            PathBuf::from("C:\\Program Files\\mpv\\mpv.exe"),
+            PathBuf::from("C:\\Program Files (x86)\\mpv\\mpv.exe"),
+        ];
+        #[cfg(target_os = "windows")]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs\\mpv\\mpv.exe"));
+        }
+
+        #[cfg(target_os = "macos")]
+        let candidates = [
+            PathBuf::from("mpv"),
+            PathBuf::from("/Applications/mpv.app/Contents/MacOS/mpv"),
+            PathBuf::from("/opt/homebrew/bin/mpv"),
+        ];
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let candidates = [PathBuf::from("mpv")];
+
+        let mut found = None;
+        for c in &candidates {
+            if let Some(path) = find_executable(&c.to_string_lossy()) {
+                found = Some(path);
+                break;
+            }
+        }
+        Self { executable: found }
+    }
+
+    /// Return the resolved executable path if MPV was found.
+    pub fn executable_path(&self) -> Option<&Path> {
+        self.executable.as_deref()
     }
 }
 
@@ -330,11 +362,15 @@ pub struct VlcPlayer {
 impl VlcPlayer {
     pub fn new() -> Self {
         #[cfg(target_os = "windows")]
-        let candidates = [
+        let mut candidates = vec![
             PathBuf::from("vlc"),
             PathBuf::from("C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"),
             PathBuf::from("C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe"),
         ];
+        #[cfg(target_os = "windows")]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs\\VideoLAN\\VLC\\vlc.exe"));
+        }
 
         #[cfg(target_os = "macos")]
         let candidates = [
@@ -354,6 +390,11 @@ impl VlcPlayer {
         }
 
         Self { executable: found }
+    }
+
+    /// Return the resolved executable path if VLC was found.
+    pub fn executable_path(&self) -> Option<&Path> {
+        self.executable.as_deref()
     }
 }
 

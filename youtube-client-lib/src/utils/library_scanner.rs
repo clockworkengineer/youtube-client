@@ -23,14 +23,14 @@ pub struct DependencyHealth {
     pub vlc: Option<PathBuf>,
 }
 
-/// Probe `PATH` for external media tools (`yt-dlp`, `ffmpeg`, `mpv`, `vlc`).
+/// Probe `PATH` and standard OS install directories for external media tools (`yt-dlp`, `ffmpeg`, `mpv`, `vlc`).
 pub fn check_dependency_health() -> DependencyHealth {
-    use crate::player::find_executable;
+    use crate::player::{MpvPlayer, VlcPlayer, find_executable};
     DependencyHealth {
         yt_dlp: find_executable("yt-dlp"),
         ffmpeg: find_executable("ffmpeg"),
-        mpv: find_executable("mpv"),
-        vlc: find_executable("vlc"),
+        mpv: MpvPlayer::new().executable_path().map(|p| p.to_path_buf()),
+        vlc: VlcPlayer::new().executable_path().map(|p| p.to_path_buf()),
     }
 }
 

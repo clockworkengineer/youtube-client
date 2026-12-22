@@ -436,17 +436,113 @@ pub fn handle_library_action(
             true
         }
         PendingAction::OpenFolder { path } => {
-            let folder = if path.is_dir() {
-                path.clone()
-            } else {
-                path.parent().unwrap_or(path).to_path_buf()
-            };
-            if let Err(e) = open::that_detached(&folder) {
+            let folder = resolve_folder_path(path);
+            if !folder.exists() {
+                let _ = std::fs::create_dir_all(&folder);
+            }
+            if let Err(e) = open_folder_native(&folder) {
                 let mut s_lock = lock_state(state);
                 s_lock.set_toast(format!("Failed to open folder: {e}"), true);
             }
             true
         }
+        PendingAction::OpenFile { path } => {
+            let file_path = resolve_absolute_path(path);
+            if let Some(parent) = file_path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            if !file_path.exists() {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&file_path);
+            }
+            if let Err(e) = open_file_native(&file_path) {
+                let mut s_lock = lock_state(state);
+                s_lock.set_toast(format!("Failed to open file: {e}"), true);
+            }
+            true
+        }
         _ => false,
+    }
+}
+
+fn resolve_absolute_path(path: &std::path::Path) -> std::path::PathBuf {
+    if path.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn resolve_folder_path(path: &std::path::Path) -> std::path::PathBuf {
+    let abs = resolve_absolute_path(path);
+    if abs.is_dir() {
+        abs
+    } else {
+        match abs.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        }
+    }
+}
+
+fn open_folder_native(folder: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if std::process::Command::new("explorer")
+            .arg(folder)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    open::that_detached(folder).map_err(|e| e.to_string())
+}
+
+fn open_file_native(file_path: &std::path::Path) -> Result<(), String> {
+    if open::that_detached(file_path).is_ok() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // `.log` files frequently have no default shell association on Windows (SE_ERR_NOASSOC).
+        // Fall back to Notepad so diagnostic log files always open cleanly.
+        if std::process::Command::new("notepad.exe")
+            .arg(file_path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "No application could open '{}'",
+        file_path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_folder_path_handles_bare_relative_filename() {
+        let folder = resolve_folder_path(std::path::Path::new("youtube-client.log"));
+        assert!(!folder.as_os_str().is_empty());
+        assert!(folder.is_absolute());
+    }
+
+    #[test]
+    fn resolve_folder_path_returns_parent_for_file() {
+        let tmp = std::env::temp_dir();
+        let file = tmp.join("youtube-client-test.log");
+        assert_eq!(resolve_folder_path(&file), tmp);
+        assert_eq!(resolve_folder_path(&tmp), tmp);
     }
 }

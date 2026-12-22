@@ -443,6 +443,9 @@ pub enum PendingAction {
     OpenFolder {
         path: PathBuf,
     },
+    OpenFile {
+        path: PathBuf,
+    },
     SaveSettings(Box<SettingsUpdate>),
     SignOut,
     ExportSubscriptionsOpml,

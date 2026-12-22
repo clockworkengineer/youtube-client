@@ -763,6 +763,16 @@ pub fn render_settings_view(
                         }
 
                         if ui
+                            .button("📄 Open Log File")
+                            .on_hover_text("Open the diagnostic client log file in your default text editor")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::OpenFile {
+                                path: state.log_file.clone(),
+                            });
+                        }
+
+                        if ui
                             .button("📂 Open Log Folder")
                             .on_hover_text("Open folder containing diagnostic logs and state files")
                             .clicked()

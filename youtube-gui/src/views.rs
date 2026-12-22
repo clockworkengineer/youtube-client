@@ -70,6 +70,17 @@ pub fn diagnose_error(raw_error: &str) -> (&'static str, &'static str, bool) {
             "Click 'Sign In Again' below to re-authorize your Google account in the browser.",
             true,
         )
+    } else if lower.contains("n challenge")
+        || lower.contains("older than 90 days")
+        || lower.contains("only images are available")
+        || lower.contains("requested format is not available")
+        || lower.contains("sabr")
+    {
+        (
+            "yt-dlp is outdated or YouTube changed its stream player format.",
+            "Update yt-dlp by running `yt-dlp -U` (or `winget upgrade yt-dlp.yt-dlp` on Windows) and retry.",
+            false,
+        )
     } else if lower.contains("yt-dlp") || lower.contains("ffmpeg") {
         (
             "Required media helper tool (yt-dlp or ffmpeg) was not found.",

@@ -1,9 +1,25 @@
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, mpsc::Sender};
 use youtube_client_lib::Video;
 
 use crate::types::{AppState, PendingAction, PlayerCommand, lock_state};
 use crate::views::{draw_video_card_with_dismiss, render_error_banner};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedStatusFilter {
+    All,
+    Unwatched,
+    InProgress,
+    Watched,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeedSortOrder {
+    Newest,
+    Oldest,
+    ChannelAsc,
+}
 
 pub fn render_new_videos_view(
     state: &Arc<Mutex<AppState>>,
@@ -15,9 +31,19 @@ pub fn render_new_videos_view(
     cleared_video_count: usize,
 ) -> Option<PendingAction> {
     let mut action = None;
-    let has_undo = {
+    let (has_undo, watched_ids, in_progress_ids) = {
         let s = lock_state(state);
-        s.last_dismissed_video.is_some()
+        let in_prog: HashSet<String> = s
+            .playback_positions
+            .iter()
+            .filter(|(_, p)| p.position_secs > 5.0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        (
+            s.last_dismissed_video.is_some(),
+            s.watched_video_ids.clone(),
+            in_prog,
+        )
     };
     let has_videos = matches!(new_videos, Some(Ok(v)) if !v.is_empty());
 
@@ -26,7 +52,36 @@ pub fn render_new_videos_view(
         .data_mut(|d| d.get_temp::<bool>(confirm_id))
         .unwrap_or(false);
 
-    ui.horizontal(|ui| {
+    let status_filter_id = ui.make_persistent_id("new_videos_status_filter");
+    let mut status_filter = ui
+        .data_mut(|d| d.get_temp::<u8>(status_filter_id))
+        .map(|v| match v {
+            1 => FeedStatusFilter::Unwatched,
+            2 => FeedStatusFilter::InProgress,
+            3 => FeedStatusFilter::Watched,
+            _ => FeedStatusFilter::All,
+        })
+        .unwrap_or(FeedStatusFilter::All);
+
+    let sort_id = ui.make_persistent_id("new_videos_sort_order");
+    let mut sort_order = ui
+        .data_mut(|d| d.get_temp::<u8>(sort_id))
+        .map(|v| match v {
+            1 => FeedSortOrder::Oldest,
+            2 => FeedSortOrder::ChannelAsc,
+            _ => FeedSortOrder::Newest,
+        })
+        .unwrap_or(FeedSortOrder::Newest);
+
+    let group_id = ui.make_persistent_id("new_videos_group_filter");
+    let mut selected_group = ui
+        .data_mut(|d| d.get_temp::<String>(group_id))
+        .unwrap_or_default();
+
+    let store = youtube_client_lib::LocalProfileStore::load_default();
+    let groups = store.list_groups();
+
+    ui.horizontal_wrapped(|ui| {
         ui.heading(
             egui::RichText::new("🆕 New Videos Feed")
                 .size(22.0)
@@ -105,11 +160,91 @@ pub fn render_new_videos_view(
         }
     });
 
-    ui.data_mut(|d| d.insert_temp(confirm_id, confirm_clear_all));
+    ui.add_space(6.0);
+    // Smart Feed Filter & Sort Bar
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("Show:")
+                .small()
+                .color(egui::Color32::GRAY),
+        );
+        for (label, f) in [
+            ("All", FeedStatusFilter::All),
+            ("Unwatched", FeedStatusFilter::Unwatched),
+            ("In Progress", FeedStatusFilter::InProgress),
+            ("Watched", FeedStatusFilter::Watched),
+        ] {
+            if ui.selectable_label(status_filter == f, label).clicked() {
+                status_filter = f;
+            }
+        }
 
-    ui.add_space(10.0);
+        ui.separator();
+        ui.label(
+            egui::RichText::new("Sort:")
+                .small()
+                .color(egui::Color32::GRAY),
+        );
+        let sort_label = match sort_order {
+            FeedSortOrder::Newest => "Newest",
+            FeedSortOrder::Oldest => "Oldest",
+            FeedSortOrder::ChannelAsc => "Channel A–Z",
+        };
+        egui::ComboBox::from_id_source("new_videos_sort_cb")
+            .selected_text(sort_label)
+            .width(100.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut sort_order, FeedSortOrder::Newest, "Newest");
+                ui.selectable_value(&mut sort_order, FeedSortOrder::Oldest, "Oldest");
+                ui.selectable_value(&mut sort_order, FeedSortOrder::ChannelAsc, "Channel A–Z");
+            });
+
+        if !groups.is_empty() {
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Group:")
+                    .small()
+                    .color(egui::Color32::GRAY),
+            );
+            if ui
+                .selectable_label(selected_group.is_empty(), "All")
+                .clicked()
+            {
+                selected_group.clear();
+            }
+            for g in &groups {
+                if ui.selectable_label(selected_group == *g, g).clicked() {
+                    selected_group = g.clone();
+                }
+            }
+        }
+    });
+
+    ui.data_mut(|d| {
+        d.insert_temp(confirm_id, confirm_clear_all);
+        d.insert_temp(
+            status_filter_id,
+            match status_filter {
+                FeedStatusFilter::All => 0u8,
+                FeedStatusFilter::Unwatched => 1u8,
+                FeedStatusFilter::InProgress => 2u8,
+                FeedStatusFilter::Watched => 3u8,
+            },
+        );
+        d.insert_temp(
+            sort_id,
+            match sort_order {
+                FeedSortOrder::Newest => 0u8,
+                FeedSortOrder::Oldest => 1u8,
+                FeedSortOrder::ChannelAsc => 2u8,
+            },
+        );
+        d.insert_temp(group_id, selected_group.clone());
+    });
+
+    ui.add_space(8.0);
     ui.separator();
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 
     match new_videos {
         None => {
@@ -134,10 +269,56 @@ pub fn render_new_videos_view(
             }
         }
         Some(Ok(vids)) => {
-            if vids.is_empty() {
+            let allowed_channels: Option<HashSet<String>> = if selected_group.is_empty() {
+                None
+            } else {
+                Some(
+                    store
+                        .list_subscriptions(Some(&selected_group))
+                        .into_iter()
+                        .map(|s| s.title.to_lowercase())
+                        .collect(),
+                )
+            };
+
+            let mut filtered: Vec<&Video> = vids
+                .iter()
+                .filter(|v| match status_filter {
+                    FeedStatusFilter::All => true,
+                    FeedStatusFilter::Unwatched => !watched_ids.contains(&v.id),
+                    FeedStatusFilter::InProgress => in_progress_ids.contains(&v.id),
+                    FeedStatusFilter::Watched => watched_ids.contains(&v.id),
+                })
+                .filter(|v| match &allowed_channels {
+                    None => true,
+                    Some(set) => set.contains(&v.channel_title.to_lowercase()),
+                })
+                .collect();
+
+            match sort_order {
+                FeedSortOrder::Newest => {
+                    filtered.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+                }
+                FeedSortOrder::Oldest => {
+                    filtered.sort_by(|a, b| a.published_at.cmp(&b.published_at));
+                }
+                FeedSortOrder::ChannelAsc => {
+                    filtered.sort_by(|a, b| {
+                        a.channel_title
+                            .to_lowercase()
+                            .cmp(&b.channel_title.to_lowercase())
+                    });
+                }
+            }
+
+            if filtered.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
-                    ui.label("You're all caught up! No new videos in your feed.");
+                    if vids.is_empty() {
+                        ui.label("You're all caught up! No new videos in your feed.");
+                    } else {
+                        ui.label("No videos match the active feed filters.");
+                    }
                     if cleared_video_count > 0 {
                         ui.add_space(8.0);
                         if ui
@@ -152,7 +333,7 @@ pub fn render_new_videos_view(
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for video in vids.iter() {
+                        for video in filtered {
                             let mut card_action = PendingAction::None;
                             draw_video_card_with_dismiss(
                                 state,

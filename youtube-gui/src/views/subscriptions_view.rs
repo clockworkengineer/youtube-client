@@ -1,4 +1,5 @@
 use eframe::egui;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use youtube_client_lib::Subscription;
 
@@ -14,6 +15,19 @@ pub fn render_subscriptions_view(
     filter_input: &mut String,
 ) -> Option<PendingAction> {
     let mut action = None;
+
+    let store = youtube_client_lib::LocalProfileStore::load_default();
+    let groups = store.list_groups();
+
+    let sel_group_id = ui.make_persistent_id("subs_selected_group");
+    let mut selected_group = ui
+        .data_mut(|d| d.get_temp::<String>(sel_group_id))
+        .unwrap_or_default();
+
+    let new_group_id = ui.make_persistent_id("subs_new_group_input");
+    let mut new_group_input = ui
+        .data_mut(|d| d.get_temp::<String>(new_group_id))
+        .unwrap_or_default();
 
     ui.horizontal(|ui| {
         ui.heading(
@@ -41,12 +55,12 @@ pub fn render_subscriptions_view(
     });
     ui.add_space(8.0);
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("🔎 Filter:");
         ui.add(
             egui::TextEdit::singleline(filter_input)
                 .hint_text("Filter subscribed channels by name or description...")
-                .desired_width(280.0),
+                .desired_width(240.0),
         );
         if !filter_input.is_empty()
             && ui
@@ -56,7 +70,37 @@ pub fn render_subscriptions_view(
         {
             filter_input.clear();
         }
+        ui.separator();
+        ui.label("📁 Group:");
+        if ui
+            .selectable_label(selected_group.is_empty(), "All")
+            .clicked()
+        {
+            selected_group.clear();
+        }
+        for g in &groups {
+            if ui.selectable_label(selected_group == *g, g).clicked() {
+                selected_group = g.clone();
+            }
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut new_group_input)
+                .hint_text("New group...")
+                .desired_width(100.0),
+        );
+        if !new_group_input.trim().is_empty() && ui.small_button("+ Add").clicked() {
+            action = Some(PendingAction::CreateChannelGroup {
+                name: new_group_input.trim().to_string(),
+            });
+            new_group_input.clear();
+        }
     });
+
+    ui.data_mut(|d| {
+        d.insert_temp(sel_group_id, selected_group.clone());
+        d.insert_temp(new_group_id, new_group_input);
+    });
+
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
@@ -84,18 +128,32 @@ pub fn render_subscriptions_view(
             }
         }
         Some(Ok(subs)) => {
-            let filter = filter_input.trim().to_lowercase();
-            let filtered_subs: Vec<&Subscription> = if filter.is_empty() {
-                subs.iter().collect()
+            let group_channel_ids: Option<HashSet<String>> = if selected_group.is_empty() {
+                None
             } else {
-                subs.iter()
-                    .filter(|s| {
-                        s.title.to_lowercase().contains(&filter)
-                            || s.description.to_lowercase().contains(&filter)
-                            || s.channel_id.to_lowercase().contains(&filter)
-                    })
-                    .collect()
+                Some(
+                    store
+                        .list_subscriptions(Some(&selected_group))
+                        .into_iter()
+                        .map(|s| s.channel_id)
+                        .collect(),
+                )
             };
+
+            let filter = filter_input.trim().to_lowercase();
+            let filtered_subs: Vec<&Subscription> = subs
+                .iter()
+                .filter(|s| match &group_channel_ids {
+                    None => true,
+                    Some(ids) => ids.contains(&s.channel_id),
+                })
+                .filter(|s| {
+                    filter.is_empty()
+                        || s.title.to_lowercase().contains(&filter)
+                        || s.description.to_lowercase().contains(&filter)
+                        || s.channel_id.to_lowercase().contains(&filter)
+                })
+                .collect();
 
             if subs.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -105,7 +163,7 @@ pub fn render_subscriptions_view(
             } else if filtered_subs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
-                    ui.label(format!("No subscriptions matching \"{filter_input}\"."));
+                    ui.label("No subscriptions match the active filter or group.");
                 });
             } else {
                 egui::ScrollArea::vertical()
@@ -121,84 +179,118 @@ pub fn render_subscriptions_view(
                                     &sub.thumbnail_url,
                                 );
 
-                                let response = ui.group(|ui| {
+                                let mut open_channel = false;
+                                ui.group(|ui| {
                                     ui.horizontal(|ui| {
-                                        if let Some(tex) = &texture {
-                                            ui.add(
-                                                egui::Image::from_texture(tex)
-                                                    .max_width(50.0)
-                                                    .max_height(50.0)
-                                                    .rounding(25.0),
-                                            );
-                                        } else {
-                                            let (rect, _response) = ui.allocate_exact_size(
-                                                egui::vec2(50.0, 50.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                25.0,
-                                                egui::Color32::from_rgb(50, 53, 60),
-                                            );
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "📺",
-                                                egui::FontId::proportional(20.0),
-                                                egui::Color32::LIGHT_GRAY,
-                                            );
-                                        }
-
-                                        ui.add_space(12.0);
-
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(&sub.title)
-                                                    .size(16.0)
-                                                    .strong()
-                                                    .color(egui::Color32::WHITE),
-                                            );
-                                            ui.add_space(2.0);
-                                            let snippet = truncate_one_line(&sub.description, 110);
-                                            if !snippet.is_empty() {
-                                                ui.label(
-                                                    egui::RichText::new(snippet).size(12.0).color(
-                                                        egui::Color32::from_rgb(160, 165, 175),
-                                                    ),
+                                        let left = ui.horizontal(|ui| {
+                                            if let Some(tex) = &texture {
+                                                ui.add(
+                                                    egui::Image::from_texture(tex)
+                                                        .max_width(50.0)
+                                                        .max_height(50.0)
+                                                        .rounding(25.0),
                                                 );
                                             } else {
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        "Click to view channel uploads & stats",
-                                                    )
-                                                    .size(11.5)
-                                                    .color(egui::Color32::from_rgb(130, 135, 145)),
+                                                let (rect, _response) = ui.allocate_exact_size(
+                                                    egui::vec2(50.0, 50.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    25.0,
+                                                    egui::Color32::from_rgb(50, 53, 60),
+                                                );
+                                                ui.painter().text(
+                                                    rect.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    "📺",
+                                                    egui::FontId::proportional(20.0),
+                                                    egui::Color32::LIGHT_GRAY,
                                                 );
                                             }
+
+                                            ui.add_space(12.0);
+
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&sub.title)
+                                                        .size(16.0)
+                                                        .strong()
+                                                        .color(egui::Color32::WHITE),
+                                                );
+                                                ui.add_space(2.0);
+                                                let snippet =
+                                                    truncate_one_line(&sub.description, 110);
+                                                if !snippet.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(snippet)
+                                                            .size(12.0)
+                                                            .color(egui::Color32::from_rgb(
+                                                                160, 165, 175,
+                                                            )),
+                                                    );
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Click to view channel uploads & stats",
+                                                        )
+                                                        .size(11.5)
+                                                        .color(egui::Color32::from_rgb(
+                                                            130, 135, 145,
+                                                        )),
+                                                    );
+                                                }
+                                            });
                                         });
+
+                                        let left_resp = ui
+                                            .interact(
+                                                left.response.rect,
+                                                left.response.id,
+                                                egui::Sense::click(),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Open {} (Channel ID: {})",
+                                                sub.title, sub.channel_id
+                                            ));
+                                        if left_resp.clicked() {
+                                            open_channel = true;
+                                        }
+                                        if left_resp.hovered() {
+                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+
+                                        if !groups.is_empty() {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.menu_button("📁 Group", |ui| {
+                                                        for g in &groups {
+                                                            if ui.button(g).clicked() {
+                                                                action = Some(
+                                                                    PendingAction::AssignChannelGroup {
+                                                                        channel_id: sub
+                                                                            .channel_id
+                                                                            .clone(),
+                                                                        group: g.clone(),
+                                                                    },
+                                                                );
+                                                                ui.close_menu();
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        }
                                     });
                                 });
 
-                                let response = ui
-                                    .interact(
-                                        response.response.rect,
-                                        response.response.id,
-                                        egui::Sense::click(),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Open {} (Channel ID: {})",
-                                        sub.title, sub.channel_id
-                                    ));
-                                if response.clicked() {
+                                if open_channel {
                                     action = Some(PendingAction::LoadChannel {
                                         id: sub.channel_id.clone(),
                                         title: sub.title.clone(),
                                         description: sub.description.clone(),
                                     });
-                                }
-
-                                if response.hovered() {
-                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
 
                                 ui.add_space(6.0);

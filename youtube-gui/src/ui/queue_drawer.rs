@@ -29,6 +29,31 @@ pub fn render_queue_drawer(
                     if ui.small_button("✖").on_hover_text("Close Queue").clicked() {
                         action = Some(PendingAction::ToggleQueueDrawer);
                     }
+                    if queue_len > 1
+                        && ui
+                            .small_button("🔀")
+                            .on_hover_text("Shuffle upcoming queue")
+                            .clicked()
+                    {
+                        action = Some(PendingAction::ShuffleQueue);
+                    }
+                    if queue_len > 0
+                        && ui
+                            .small_button("💾")
+                            .on_hover_text("Save queue as a local playlist")
+                            .clicked()
+                    {
+                        action = Some(PendingAction::SaveQueueAsPlaylist {
+                            title: format!(
+                                "Saved Queue ({})",
+                                youtube_client_lib::utils::format_unix_to_rfc3339(
+                                    youtube_client_lib::utils::now_unix_secs()
+                                )
+                                .get(..10)
+                                .unwrap_or("Playlist")
+                            ),
+                        });
+                    }
                     if queue_len > 0
                         && ui
                             .small_button("🗑 Clear")

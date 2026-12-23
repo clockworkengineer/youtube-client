@@ -763,6 +763,14 @@ pub fn render_settings_view(
                         }
 
                         if ui
+                            .button("🔄 Update yt-dlp")
+                            .on_hover_text("Run `yt-dlp -U` in the background to update yt-dlp")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::UpdateYtDlp);
+                        }
+
+                        if ui
                             .button("📄 Open Log File")
                             .on_hover_text("Open the diagnostic client log file in your default text editor")
                             .clicked()

@@ -102,9 +102,15 @@ impl YoutubeGuiApp {
         let downloads = HashMap::new();
         let cleared_videos_path = youtube_client_lib::resolve_app_data_path("cleared_videos.json");
         let cleared_video_ids = load_string_set_from_file(&cleared_videos_path);
+        let watched_videos_path = youtube_client_lib::resolve_app_data_path("watched_videos.json");
+        let watched_video_ids = load_string_set_from_file(&watched_videos_path);
         let playback_positions_path =
             youtube_client_lib::resolve_app_data_path("playback_positions.json");
         let playback_positions = load_playback_positions_from_file(&playback_positions_path);
+        let queue_path = youtube_client_lib::resolve_app_data_path("playback_queue.json");
+        let queue = youtube_client_lib::PlaybackQueue::load_from_file(&queue_path);
+        let bookmarks_path = youtube_client_lib::resolve_app_data_path("bookmarks.json");
+        let bookmarks = youtube_client_lib::BookmarkStore::load_from_file(&bookmarks_path);
         let quota_path = youtube_client_lib::resolve_app_data_path("api_quota.json");
         let quota_tracker = Arc::new(youtube_client_lib::QuotaTracker::load_from_file_or_new(
             &quota_path,
@@ -114,6 +120,7 @@ impl YoutubeGuiApp {
             subscriptions: None,
             new_videos: None,
             cleared_video_ids,
+            watched_video_ids,
             thumbnails: HashMap::new(),
             thumbnail_lru: VecDeque::new(),
             current_view: View::Subscriptions,
@@ -130,6 +137,7 @@ impl YoutubeGuiApp {
             downloads_dir: downloads_dir.clone(),
             log_file: log_file.clone(),
             cleared_videos_path,
+            watched_videos_path,
             playback_positions_path,
             playback_positions,
             quota_tracker,
@@ -142,7 +150,11 @@ impl YoutubeGuiApp {
             recent_searches: VecDeque::new(),
             last_dismissed_video: None,
             audio_cancel_token: None,
-            queue: youtube_client_lib::PlaybackQueue::new(),
+            queue,
+            queue_path,
+            bookmarks,
+            bookmarks_path,
+            sleep_timer_deadline: None,
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: initial_theme.clone(),
@@ -438,6 +450,29 @@ impl eframe::App for YoutubeGuiApp {
                         }
                     }
 
+                    // YouTube-style transport shortcuts when no text field is focused
+                    if !player_title.is_empty() && !i.modifiers.any() {
+                        use crate::playback_controller::PlaybackController;
+                        let ctrl = HybridPlaybackController::new(
+                            self.state.clone(),
+                            self.audio_tx.clone(),
+                        );
+                        if i.key_pressed(egui::Key::J) {
+                            ctrl.seek_relative(-10.0);
+                        } else if i.key_pressed(egui::Key::K) {
+                            ctrl.toggle_pause(ctx);
+                        } else if i.key_pressed(egui::Key::L) {
+                            ctrl.seek_relative(10.0);
+                        } else if i.key_pressed(egui::Key::M) {
+                            self.muted = !self.muted;
+                            ctrl.set_volume(if self.muted { 0.0 } else { self.volume });
+                        } else if i.key_pressed(egui::Key::OpenBracket) {
+                            ctrl.set_speed((player_speed - 0.25).clamp(0.5, 2.0));
+                        } else if i.key_pressed(egui::Key::CloseBracket) {
+                            ctrl.set_speed((player_speed + 0.25).clamp(0.5, 2.0));
+                        }
+                    }
+
                     // Alt+1..7 switches top navigation tabs
                     if i.modifiers.alt {
                         if i.key_pressed(egui::Key::Num1) {
@@ -454,14 +489,36 @@ impl eframe::App for YoutubeGuiApp {
                             action = PendingAction::GoToSettings;
                         } else if i.key_pressed(egui::Key::Num7) {
                             action = PendingAction::GoToAbout;
+                        } else if i.key_pressed(egui::Key::Num8) {
+                            action = PendingAction::GoToDownloads;
                         }
                     }
                 }
             });
         }
 
+        // Check sleep timer deadline
+        let sleep_remaining_secs = {
+            let mut s = lock_state(&self.state);
+            if let Some(deadline) = s.sleep_timer_deadline {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    s.sleep_timer_deadline = None;
+                    s.set_toast("🌙 Sleep timer expired — playback paused.", false);
+                    drop(s);
+                    use crate::playback_controller::PlaybackController;
+                    HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone()).stop();
+                    None
+                } else {
+                    Some(deadline.saturating_duration_since(now).as_secs())
+                }
+            } else {
+                None
+            }
+        };
+
         if !is_login && (!player_title.is_empty() || queue_len > 0) {
-            if player_playing || player_buffering {
+            if player_playing || player_buffering || sleep_remaining_secs.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
 
@@ -485,6 +542,7 @@ impl eframe::App for YoutubeGuiApp {
                 has_prev_queue,
                 repeat_mode,
                 show_queue_drawer,
+                sleep_remaining_secs,
             };
             if let Some(a) = render_player_dock(
                 ctx,
@@ -599,6 +657,15 @@ impl eframe::App for YoutubeGuiApp {
                         .clicked()
                     {
                         action = PendingAction::GoToLibrary;
+                    }
+                    ui.add_space(8.0);
+                    let on_downloads = matches!(current_view, View::Downloads);
+                    if ui
+                        .selectable_label(on_downloads, "⬇ Downloads")
+                        .on_hover_text("Manage active, failed, and completed downloads (Alt+8)")
+                        .clicked()
+                    {
+                        action = PendingAction::GoToDownloads;
                     }
                     ui.add_space(8.0);
                     let on_history = matches!(current_view, View::History);
@@ -842,6 +909,11 @@ impl eframe::App for YoutubeGuiApp {
                         action = act;
                     }
                 }
+                View::Downloads => {
+                    if let Some(act) = render_downloads_view(&self.state, ui) {
+                        action = act;
+                    }
+                }
                 View::History => {
                     if let Some(act) = render_history_view(&self.state, ui, &mut self.history_state)
                     {
@@ -957,6 +1029,7 @@ mod gui_coverage_tests {
             subscriptions: None,
             new_videos: None,
             cleared_video_ids: std::collections::HashSet::new(),
+            watched_video_ids: std::collections::HashSet::new(),
             thumbnails: HashMap::new(),
             thumbnail_lru: VecDeque::new(),
             current_view: View::Subscriptions,
@@ -990,6 +1063,7 @@ mod gui_coverage_tests {
             downloads_dir: tmp.clone(),
             log_file: tmp.join("test.log"),
             cleared_videos_path: tmp.join("cleared.json"),
+            watched_videos_path: tmp.join("watched.json"),
             playback_positions_path: tmp.join("positions.json"),
             playback_positions: HashMap::from([(
                 "dQw4w9WgXcQ".to_string(),
@@ -1026,6 +1100,10 @@ mod gui_coverage_tests {
             last_dismissed_video: Some("old_vid".to_string()),
             audio_cancel_token: None,
             queue: youtube_client_lib::PlaybackQueue::new(),
+            queue_path: tmp.join("queue.json"),
+            bookmarks: youtube_client_lib::BookmarkStore::default(),
+            bookmarks_path: tmp.join("bookmarks.json"),
+            sleep_timer_deadline: None,
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".to_string(),
@@ -1411,6 +1489,7 @@ mod gui_actions_and_branches_tests {
             subscriptions: None,
             new_videos: None,
             cleared_video_ids: std::collections::HashSet::new(),
+            watched_video_ids: std::collections::HashSet::new(),
             thumbnails: HashMap::new(),
             thumbnail_lru: VecDeque::new(),
             current_view: View::Subscriptions,
@@ -1427,6 +1506,7 @@ mod gui_actions_and_branches_tests {
             downloads_dir: tmp.clone(),
             log_file: tmp.join("test.log"),
             cleared_videos_path: tmp.join("cleared.json"),
+            watched_videos_path: tmp.join("watched.json"),
             playback_positions_path: tmp.join("positions.json"),
             playback_positions: HashMap::new(),
             quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
@@ -1440,6 +1520,10 @@ mod gui_actions_and_branches_tests {
             last_dismissed_video: None,
             audio_cancel_token: None,
             queue: youtube_client_lib::PlaybackQueue::new(),
+            queue_path: tmp.join("queue.json"),
+            bookmarks: youtube_client_lib::BookmarkStore::default(),
+            bookmarks_path: tmp.join("bookmarks.json"),
+            sleep_timer_deadline: None,
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".into(),

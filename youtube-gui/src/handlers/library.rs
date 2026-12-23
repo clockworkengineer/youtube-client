@@ -465,6 +465,105 @@ pub fn handle_library_action(
             }
             true
         }
+        PendingAction::ToggleWatched { video_id } => {
+            let mut s_lock = lock_state(state);
+            let now_watched = if s_lock.watched_video_ids.contains(video_id) {
+                s_lock.watched_video_ids.remove(video_id);
+                false
+            } else {
+                s_lock.watched_video_ids.insert(video_id.clone());
+                s_lock.playback_positions.remove(video_id);
+                s_lock.save_playback_positions();
+                true
+            };
+            s_lock.save_watched_videos();
+            s_lock.set_toast(
+                if now_watched {
+                    "Marked video as watched."
+                } else {
+                    "Marked video as unwatched."
+                },
+                false,
+            );
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::ToggleWatchLater { video } => {
+            let store = youtube_client_lib::LocalProfileStore::load_default();
+            let existing = store.list_playlist_videos(youtube_client_lib::WATCH_LATER_PLAYLIST_ID);
+            let removed = if let Some(found) = existing.iter().find(|v| v.id == video.id) {
+                if let Some(ref item_id) = found.playlist_item_id {
+                    let _ = store.remove_from_playlist(item_id);
+                }
+                true
+            } else {
+                let _ = store.add_video_to_playlist(
+                    youtube_client_lib::WATCH_LATER_PLAYLIST_ID,
+                    video.clone(),
+                );
+                false
+            };
+            let mut s_lock = lock_state(state);
+            s_lock.set_toast(
+                if removed {
+                    format!("Removed '{}' from Watch Later.", video.title)
+                } else {
+                    format!("Saved '{}' to Watch Later.", video.title)
+                },
+                false,
+            );
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::BlockChannel { channel_title } => {
+            let trimmed = channel_title.trim();
+            if !trimmed.is_empty() {
+                let store = youtube_client_lib::LocalProfileStore::load_default();
+                let mut rules = store.filter_rules();
+                if !rules
+                    .blocked_channels
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(trimmed))
+                {
+                    rules.blocked_channels.push(trimmed.to_string());
+                    let _ = store.set_filter_rules(rules);
+                }
+                let mut s_lock = lock_state(state);
+                if let Some(Ok(vids)) = &s_lock.new_videos {
+                    let filtered: Vec<youtube_client_lib::Video> = vids
+                        .iter()
+                        .filter(|v| !v.channel_title.eq_ignore_ascii_case(trimmed))
+                        .cloned()
+                        .collect();
+                    s_lock.new_videos = Some(Ok(Arc::new(filtered)));
+                }
+                s_lock.set_toast(format!("Blocked channel '{trimmed}' from feeds."), false);
+                ctx.request_repaint();
+            }
+            true
+        }
+        PendingAction::CreateChannelGroup { name } => {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                let store = youtube_client_lib::LocalProfileStore::load_default();
+                let _ = store.create_group(trimmed);
+                let mut s_lock = lock_state(state);
+                s_lock.set_toast(format!("Created channel group '{trimmed}'."), false);
+                ctx.request_repaint();
+            }
+            true
+        }
+        PendingAction::AssignChannelGroup { channel_id, group } => {
+            let store = youtube_client_lib::LocalProfileStore::load_default();
+            let res = store.assign_channel_to_group(channel_id, group);
+            let mut s_lock = lock_state(state);
+            match res {
+                Ok(()) => s_lock.set_toast(format!("Assigned channel to group '{group}'."), false),
+                Err(e) => s_lock.set_toast(format!("Could not assign group: {e}"), true),
+            }
+            ctx.request_repaint();
+            true
+        }
         _ => false,
     }
 }

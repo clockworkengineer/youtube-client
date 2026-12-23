@@ -23,6 +23,28 @@ pub fn handle_settings_action(action: &PendingAction, state: &Arc<Mutex<AppState
             s_lock.set_toast("Settings saved successfully!", false);
             true
         }
+        PendingAction::UpdateYtDlp => {
+            {
+                let mut s_lock = lock_state(state);
+                s_lock.set_toast("Checking for yt-dlp updates...", false);
+            }
+            let state_clone = state.clone();
+            tokio::spawn(async move {
+                match youtube_client_lib::utils::update_yt_dlp().await {
+                    Ok(msg) => {
+                        let first_line = msg.lines().last().unwrap_or("yt-dlp updated!");
+                        let mut s = lock_state(&state_clone);
+                        s.dep_health = youtube_client_lib::utils::check_dependency_health();
+                        s.set_toast(format!("yt-dlp: {first_line}"), false);
+                    }
+                    Err(e) => {
+                        let mut s = lock_state(&state_clone);
+                        s.set_toast(format!("yt-dlp update failed: {e}"), true);
+                    }
+                }
+            });
+            true
+        }
         _ => false,
     }
 }

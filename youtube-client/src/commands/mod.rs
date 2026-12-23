@@ -9,6 +9,7 @@ pub mod login;
 pub mod play;
 pub mod playlist_manage;
 pub mod playlists;
+pub mod power_tools;
 pub mod rate;
 pub mod search;
 pub mod subscription_manage;
@@ -29,6 +30,10 @@ pub use playlist_manage::{
     execute_playlist_update,
 };
 pub use playlists::execute_playlists;
+pub use power_tools::{
+    execute_doctor, execute_feed, execute_groups, execute_playlist_add_video, execute_transcript,
+    execute_watch_later,
+};
 pub use rate::execute_rate;
 pub use search::execute_search;
 pub use subscription_manage::{

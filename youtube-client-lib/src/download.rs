@@ -402,6 +402,12 @@ pub struct DownloadOptions {
     pub sponsorblock_remove: Option<String>,
     /// Optional HTTP/SOCKS5 proxy URL (`--proxy <url>`).
     pub proxy: Option<String>,
+    /// Optional clip/section specification (`--download-sections <spec>`, e.g. `"*01:15-02:45"`).
+    pub sections: Option<String>,
+    /// Optional bandwidth rate limit (`--limit-rate <rate>`, e.g. `"5M"` or `"500K"`).
+    pub rate_limit: Option<String>,
+    /// Optional archive file for incremental channel/playlist syncing (`--download-archive <file>`).
+    pub archive_file: Option<std::path::PathBuf>,
 }
 
 impl Default for DownloadOptions {
@@ -421,6 +427,9 @@ impl Default for DownloadOptions {
             sponsorblock_mark: false,
             sponsorblock_remove: None,
             proxy: None,
+            sections: None,
+            rate_limit: None,
+            archive_file: None,
         }
     }
 }
@@ -529,6 +538,36 @@ impl DownloadOptions {
         self
     }
 
+    /// Restrict download to a time-range clip (`--download-sections "*start-end"`).
+    pub fn with_sections(mut self, sections: impl Into<String>) -> Self {
+        let s = sections.into();
+        let trimmed = s.trim();
+        self.sections = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    /// Cap download bandwidth (e.g. `"5M"`, `"500K"` -> `--limit-rate`).
+    pub fn with_rate_limit(mut self, rate: impl Into<String>) -> Self {
+        let s = rate.into();
+        let trimmed = s.trim();
+        self.rate_limit = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    /// Track downloaded video IDs in an archive file (`--download-archive`).
+    pub fn with_archive_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.archive_file = Some(path.into());
+        self
+    }
+
     /// Build the post-processing & proxy CLI arguments derived from these options.
     pub fn post_processing_args(&self) -> Vec<String> {
         let mut args = Vec::new();
@@ -553,6 +592,18 @@ impl DownloadOptions {
         if let Some(ref proxy) = self.proxy {
             args.push("--proxy".to_string());
             args.push(proxy.clone());
+        }
+        if let Some(ref sections) = self.sections {
+            args.push("--download-sections".to_string());
+            args.push(sections.clone());
+        }
+        if let Some(ref rate) = self.rate_limit {
+            args.push("--limit-rate".to_string());
+            args.push(rate.clone());
+        }
+        if let Some(ref archive) = self.archive_file {
+            args.push("--download-archive".to_string());
+            args.push(archive.to_string_lossy().to_string());
         }
         args
     }

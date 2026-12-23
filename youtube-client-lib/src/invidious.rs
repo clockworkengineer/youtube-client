@@ -116,4 +116,99 @@ impl InvidiousClient {
             .collect();
         Some(comments)
     }
+
+    /// Fetch related/recommended videos via Invidious `/api/v1/videos/{video_id}`.
+    pub async fn fetch_related_videos(&self, video_id: &str, limit: usize) -> Option<Vec<Video>> {
+        let resp = self
+            .http_client
+            .get(format!("{}/api/v1/videos/{video_id}", self.base_url))
+            .send()
+            .await
+            .ok()?;
+
+        if !resp.status().is_success() {
+            return None;
+        }
+
+        let val = resp.json::<serde_json::Value>().await.ok()?;
+        let arr = val.get("recommendedVideos")?.as_array()?;
+        let videos: Vec<Video> = arr
+            .iter()
+            .take(limit)
+            .filter_map(|v| {
+                let id = v.get("videoId")?.as_str()?.to_string();
+                let title = v.get("title")?.as_str()?.to_string();
+                let channel_title = v
+                    .get("author")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let thumbnail_url = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
+                Some(Video::new(id, title, "", "", thumbnail_url, channel_title))
+            })
+            .collect();
+        if videos.is_empty() {
+            None
+        } else {
+            Some(videos)
+        }
+    }
+}
+
+/// Multi-instance Invidious failover pool rotating across configured mirrors (Resilience + OCP).
+#[derive(Clone, Debug)]
+pub struct InvidiousPool {
+    http_client: Client,
+    instances: Vec<String>,
+}
+
+impl InvidiousPool {
+    pub fn new(http_client: Client, instances: Vec<String>) -> Self {
+        let cleaned = instances
+            .into_iter()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+        Self {
+            http_client,
+            instances: cleaned,
+        }
+    }
+
+    pub fn instances(&self) -> &[String] {
+        &self.instances
+    }
+
+    /// Try each configured Invidious mirror in order for video search until one succeeds.
+    pub async fn search_videos(&self, query: &str, limit: u32) -> Option<Vec<Video>> {
+        for base in &self.instances {
+            let client = InvidiousClient::new(self.http_client.clone(), base);
+            if let Some(vids) = client.search_videos(query, limit).await {
+                return Some(vids);
+            }
+        }
+        None
+    }
+
+    /// Try each configured Invidious mirror in order for comments until one succeeds.
+    pub async fn fetch_comments(&self, video_id: &str, max_results: u32) -> Option<Vec<Comment>> {
+        for base in &self.instances {
+            let client = InvidiousClient::new(self.http_client.clone(), base);
+            if let Some(comments) = client.fetch_comments(video_id, max_results).await {
+                return Some(comments);
+            }
+        }
+        None
+    }
+
+    /// Try each configured Invidious mirror in order for related videos until one succeeds.
+    pub async fn fetch_related_videos(&self, video_id: &str, limit: usize) -> Option<Vec<Video>> {
+        for base in &self.instances {
+            let client = InvidiousClient::new(self.http_client.clone(), base);
+            if let Some(vids) = client.fetch_related_videos(video_id, limit).await {
+                return Some(vids);
+            }
+        }
+        None
+    }
 }

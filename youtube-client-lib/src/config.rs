@@ -62,6 +62,12 @@ pub struct Config {
     pub proxy_url: Option<String>,
     /// GUI visual theme preset ("dark", "light", "oled", "catppuccin")
     pub theme: Option<String>,
+    /// Optional bandwidth rate limit for downloads (e.g. "5M", "500K")
+    pub download_rate_limit: Option<String>,
+    /// Optional list of Invidious failover mirror URLs
+    pub invidious_instances: Option<Vec<String>>,
+    /// Active Local Privacy Mode workspace profile name (defaults to "Default")
+    pub active_profile: Option<String>,
 }
 
 /// Segregated authentication & privacy settings view (Interface Segregation Principle).
@@ -414,6 +420,9 @@ impl Config {
                 .or(fallback.sponsorblock_remove_downloads),
             proxy_url: self.proxy_url.or(fallback.proxy_url),
             theme: self.theme.or(fallback.theme),
+            download_rate_limit: self.download_rate_limit.or(fallback.download_rate_limit),
+            invidious_instances: self.invidious_instances.or(fallback.invidious_instances),
+            active_profile: self.active_profile.or(fallback.active_profile),
         }
     }
 }

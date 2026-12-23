@@ -508,7 +508,7 @@ pub fn handle_playback_action(
                     item.local_path = local_path;
                     s.queue.push_back(item);
                 }
-                if *replace_queue {
+                let res = if *replace_queue {
                     let total = s.queue.len();
                     s.show_queue_drawer = true;
                     s.set_toast(
@@ -527,7 +527,9 @@ pub fn handle_playback_action(
                         false,
                     );
                     None
-                }
+                };
+                s.save_queue();
+                res
             };
             if let Some(first) = first_to_play {
                 play_queue_item(first, state, audio_tx, ctx);
@@ -563,6 +565,7 @@ pub fn handle_playback_action(
         PendingAction::RemoveFromQueue { index } => {
             let mut s = lock_state(state);
             s.queue.remove_at(*index);
+            s.save_queue();
             true
         }
         PendingAction::MoveQueueItem { index, up } => {
@@ -572,12 +575,88 @@ pub fn handle_playback_action(
             } else {
                 s.queue.move_down(*index);
             }
+            s.save_queue();
             true
         }
         PendingAction::ClearQueue => {
             let mut s = lock_state(state);
             s.queue.clear();
+            s.save_queue();
             s.set_toast("Playback queue cleared.", false);
+            true
+        }
+        PendingAction::ShuffleQueue => {
+            let mut s = lock_state(state);
+            s.queue.shuffle();
+            s.save_queue();
+            s.set_toast("Shuffled playback queue.", false);
+            true
+        }
+        PendingAction::SaveQueueAsPlaylist { title } => {
+            let items: Vec<youtube_client_lib::QueueItem> = {
+                let s = lock_state(state);
+                s.queue.items().iter().cloned().collect()
+            };
+            if !items.is_empty() {
+                let store = youtube_client_lib::LocalProfileStore::load_default();
+                if let Ok(pl) = store.create_playlist(title, Some("Saved from Up Next queue")) {
+                    for it in &items {
+                        let v = youtube_client_lib::Video::new(
+                            it.video_id.clone(),
+                            it.title.clone(),
+                            "",
+                            "",
+                            it.thumbnail_url.clone(),
+                            it.channel_title.clone(),
+                        );
+                        let _ = store.add_video_to_playlist(&pl.id, v);
+                    }
+                    let mut s = lock_state(state);
+                    s.set_toast(
+                        format!("Saved {} queued items to playlist '{title}'.", items.len()),
+                        false,
+                    );
+                }
+            }
+            true
+        }
+        PendingAction::SetSleepTimer { minutes } => {
+            let mut s = lock_state(state);
+            match minutes {
+                Some(m) if *m > 0 => {
+                    s.sleep_timer_deadline =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(m * 60));
+                    s.set_toast(format!("Sleep timer set for {m} minutes."), false);
+                }
+                _ => {
+                    s.sleep_timer_deadline = None;
+                    s.set_toast("Sleep timer disabled.", false);
+                }
+            }
+            true
+        }
+        PendingAction::AddBookmark {
+            video_id,
+            position_secs,
+            label,
+        } => {
+            let mut s = lock_state(state);
+            s.bookmarks
+                .add(video_id.clone(), *position_secs, label.clone());
+            s.save_bookmarks();
+            s.set_toast(
+                format!(
+                    "Saved bookmark at {}",
+                    youtube_client_lib::utils::format_time_mmss(*position_secs)
+                ),
+                false,
+            );
+            true
+        }
+        PendingAction::RemoveBookmark { video_id, index } => {
+            let mut s = lock_state(state);
+            s.bookmarks.remove(video_id, *index);
+            s.save_bookmarks();
             true
         }
         PendingAction::ToggleQueueDrawer => {

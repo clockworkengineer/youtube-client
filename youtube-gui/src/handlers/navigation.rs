@@ -50,6 +50,11 @@ pub fn handle_navigation_action(
             spawn_refresh_library(state.clone(), ctx.clone());
             true
         }
+        PendingAction::GoToDownloads => {
+            let mut s_lock = lock_state(state);
+            s_lock.navigate_clear_history(View::Downloads);
+            true
+        }
         PendingAction::RefreshLibrary => {
             spawn_refresh_library(state.clone(), ctx.clone());
             true

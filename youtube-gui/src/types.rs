@@ -45,6 +45,7 @@ pub enum View {
         loading_more_comments: bool,
     },
     Library,
+    Downloads,
     History,
     Settings,
     About,
@@ -100,6 +101,7 @@ pub struct AppState {
     pub subscriptions: Option<Result<Arc<Vec<Subscription>>, String>>,
     pub new_videos: Option<Result<Arc<Vec<Video>>, String>>,
     pub cleared_video_ids: HashSet<String>,
+    pub watched_video_ids: HashSet<String>,
     pub thumbnails: HashMap<String, Thumbnail>,
     pub thumbnail_lru: VecDeque<String>,
     pub current_view: View,
@@ -116,6 +118,7 @@ pub struct AppState {
     pub downloads_dir: PathBuf,
     pub log_file: PathBuf,
     pub cleared_videos_path: PathBuf,
+    pub watched_videos_path: PathBuf,
     pub playback_positions_path: PathBuf,
     pub playback_positions: HashMap<String, youtube_client_lib::utils::PlaybackProgress>,
     pub quota_tracker: Arc<youtube_client_lib::QuotaTracker>,
@@ -129,6 +132,10 @@ pub struct AppState {
     pub last_dismissed_video: Option<String>,
     pub audio_cancel_token: Option<tokio_util::sync::CancellationToken>,
     pub queue: youtube_client_lib::PlaybackQueue,
+    pub queue_path: PathBuf,
+    pub bookmarks: youtube_client_lib::BookmarkStore,
+    pub bookmarks_path: PathBuf,
+    pub sleep_timer_deadline: Option<std::time::Instant>,
     pub show_queue_drawer: bool,
     pub pending_auto_action: Option<PendingAction>,
     pub active_theme: String,
@@ -162,6 +169,30 @@ impl AppState {
         });
     }
 
+    pub fn save_watched_videos(&self) {
+        let path = self.watched_videos_path.clone();
+        let set_to_save = self.watched_video_ids.clone();
+        std::thread::spawn(move || {
+            let _ = youtube_client_lib::utils::save_string_set_to_file(&path, &set_to_save);
+        });
+    }
+
+    pub fn save_queue(&self) {
+        let path = self.queue_path.clone();
+        let queue = self.queue.clone();
+        std::thread::spawn(move || {
+            let _ = queue.save_to_file(&path);
+        });
+    }
+
+    pub fn save_bookmarks(&self) {
+        let path = self.bookmarks_path.clone();
+        let bookmarks = self.bookmarks.clone();
+        std::thread::spawn(move || {
+            let _ = bookmarks.save_to_file(&path);
+        });
+    }
+
     /// Record or clear playback progress for `video_id`, preserving any existing metadata fields.
     pub fn record_playback_progress(
         &mut self,
@@ -174,6 +205,9 @@ impl AppState {
     ) {
         if dur > 0.0 && pos >= dur - 5.0 {
             self.playback_positions.remove(&video_id);
+            if self.watched_video_ids.insert(video_id) {
+                self.save_watched_videos();
+            }
         } else if pos > 5.0 {
             let existing = self.playback_positions.get(&video_id).cloned();
             let resolved_title = title
@@ -430,6 +464,7 @@ pub enum PendingAction {
     GoToAbout,
     GoToSettings,
     GoToLibrary,
+    GoToDownloads,
     RefreshLibrary,
     GoToHistory,
     DeleteDownloadedFile {
@@ -446,7 +481,24 @@ pub enum PendingAction {
     OpenFile {
         path: PathBuf,
     },
+    ToggleWatched {
+        video_id: String,
+    },
+    ToggleWatchLater {
+        video: Video,
+    },
+    BlockChannel {
+        channel_title: String,
+    },
+    CreateChannelGroup {
+        name: String,
+    },
+    AssignChannelGroup {
+        channel_id: String,
+        group: String,
+    },
     SaveSettings(Box<SettingsUpdate>),
+    UpdateYtDlp,
     SignOut,
     ExportSubscriptionsOpml,
     ImportSubscriptionsFile {
@@ -471,6 +523,22 @@ pub enum PendingAction {
         up: bool,
     },
     ClearQueue,
+    ShuffleQueue,
+    SaveQueueAsPlaylist {
+        title: String,
+    },
+    SetSleepTimer {
+        minutes: Option<u64>,
+    },
+    AddBookmark {
+        video_id: String,
+        position_secs: f32,
+        label: String,
+    },
+    RemoveBookmark {
+        video_id: String,
+        index: usize,
+    },
     ToggleQueueDrawer,
     SetPlaybackSpeed {
         speed: f32,

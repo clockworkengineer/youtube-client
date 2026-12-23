@@ -170,6 +170,45 @@ impl PlaybackQueue {
         self.items.clear();
     }
 
+    /// Shuffle upcoming items in-place using Fisher-Yates with a time-seeded PRNG.
+    pub fn shuffle(&mut self) {
+        let len = self.items.len();
+        if len <= 1 {
+            return;
+        }
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            ^ (len as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        for i in (1..len).rev() {
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let j = (z as usize) % (i + 1);
+            self.items.swap(i, j);
+        }
+    }
+
+    /// Load a persisted playback queue from disk, returning an empty queue if missing/invalid.
+    pub fn load_from_file(path: &std::path::Path) -> Self {
+        if path.exists() {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                if let Ok(q) = serde_json::from_str::<Self>(&content) {
+                    return q;
+                }
+            }
+        }
+        Self::new()
+    }
+
+    /// Persist the playback queue atomically to disk.
+    pub fn save_to_file(&self, path: &std::path::Path) -> Result<(), String> {
+        crate::utils::write_json_atomic(path, self)
+    }
+
     /// Slice-like iterator over upcoming queue items.
     pub fn items(&self) -> &VecDeque<QueueItem> {
         &self.items

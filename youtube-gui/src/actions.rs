@@ -462,6 +462,9 @@ pub fn spawn_download(
             if let Some(ref proxy) = config.proxy_url {
                 options = options.with_proxy(proxy);
             }
+            if let Some(ref rate) = config.download_rate_limit {
+                options = options.with_rate_limit(rate);
+            }
 
             if let Some(res) = resolution {
                 options = options.with_resolution(res);

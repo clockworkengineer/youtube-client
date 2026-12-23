@@ -841,6 +841,96 @@ pub fn render_details_view(
         });
     }
 
+    // Personal Timestamp Bookmarks & Notes
+    let video_bookmarks = {
+        let s_lock = lock_state(state);
+        s_lock.bookmarks.list(&video.id).to_vec()
+    };
+    let bm_input_id = ui.make_persistent_id(("bookmark_note_input", &video.id));
+    let mut bm_note = ui
+        .data_mut(|d| d.get_temp::<String>(bm_input_id))
+        .unwrap_or_default();
+    ui.add_space(6.0);
+    ui.collapsing(
+        format!("🔖 Timestamp Bookmarks ({})", video_bookmarks.len()),
+        |ui| {
+            ui.horizontal(|ui| {
+                let cur_pos = if player_state.current_video_id.as_deref() == Some(video.id.as_str())
+                {
+                    player_state.position_secs
+                } else {
+                    playback_progress
+                        .as_ref()
+                        .map(|p| p.position_secs)
+                        .unwrap_or(0.0)
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut bm_note)
+                        .hint_text("Optional note for this timestamp...")
+                        .desired_width(220.0),
+                );
+                if ui
+                    .small_button(format!(
+                        "+ Bookmark ({})",
+                        youtube_client_lib::utils::format_time_mmss(cur_pos)
+                    ))
+                    .clicked()
+                {
+                    action = Some(PendingAction::AddBookmark {
+                        video_id: video.id.clone(),
+                        position_secs: cur_pos,
+                        label: bm_note.trim().to_string(),
+                    });
+                    bm_note.clear();
+                }
+                if !video_bookmarks.is_empty()
+                    && ui
+                        .small_button("📋 Copy Markdown")
+                        .on_hover_text("Copy all bookmarks for this video as Markdown notes")
+                        .clicked()
+                {
+                    let md = lock_state(state)
+                        .bookmarks
+                        .export_markdown(&video.id, &video.title);
+                    ui.output_mut(|o| o.copied_text = md);
+                }
+            });
+            if !video_bookmarks.is_empty() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, bm) in video_bookmarks.iter().enumerate() {
+                        let ts = youtube_client_lib::utils::format_time_mmss(bm.position_secs);
+                        if ui
+                            .small_button(format!("🔖 {ts}  {}", bm.label))
+                            .on_hover_text("Jump to bookmarked timestamp")
+                            .clicked()
+                        {
+                            if let Some(a) = jump_to_timestamp(
+                                &video.id,
+                                bm.position_secs as f64,
+                                player_state,
+                                audio_tx,
+                            ) {
+                                action = Some(a);
+                            }
+                        }
+                        if ui
+                            .small_button("✖")
+                            .on_hover_text("Remove bookmark")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::RemoveBookmark {
+                                video_id: video.id.clone(),
+                                index: idx,
+                            });
+                        }
+                    }
+                });
+            }
+        },
+    );
+    ui.data_mut(|d| d.insert_temp(bm_input_id, bm_note));
+
     if !full_desc.is_empty() || !tags.is_empty() {
         ui.add_space(10.0);
         ui.collapsing("📝 Video Description & Tags", |ui| {

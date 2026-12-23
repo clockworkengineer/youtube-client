@@ -34,6 +34,30 @@ pub fn check_dependency_health() -> DependencyHealth {
     }
 }
 
+/// Run `yt-dlp -U` to self-update `yt-dlp` to the latest release.
+pub async fn update_yt_dlp() -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new("yt-dlp");
+    cmd.arg("-U");
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run yt-dlp -U: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(if stdout.is_empty() {
+            "yt-dlp is up to date.".to_string()
+        } else {
+            stdout
+        })
+    } else {
+        Err(if stderr.is_empty() { stdout } else { stderr })
+    }
+}
+
 /// Maximum directory recursion depth when scanning local download folders.
 pub const MAX_SCAN_DEPTH: usize = 4;
 

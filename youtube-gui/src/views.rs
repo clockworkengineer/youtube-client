@@ -6,6 +6,7 @@
 pub mod about_view;
 pub mod channel_view;
 pub mod details_view;
+pub mod downloads_view;
 pub mod history_view;
 pub mod library_view;
 pub mod login_view;
@@ -20,6 +21,7 @@ pub mod traits;
 pub use about_view::*;
 pub use channel_view::*;
 pub use details_view::*;
+pub use downloads_view::*;
 pub use history_view::*;
 pub use library_view::*;
 pub use login_view::*;
@@ -211,7 +213,7 @@ pub fn draw_video_card_in_playlist(
     ui.push_id(&video.id, |ui| {
         let texture =
             get_or_fetch_thumbnail(state, http_client, ctx, &video.id, &video.thumbnail_url);
-        let (download_status, is_playing, is_buffering_this, playback_progress) = {
+        let (download_status, is_playing, is_buffering_this, playback_progress, is_watched) = {
             let s_lock = lock_state(state);
             let is_this_video =
                 s_lock.player_state.current_video_id.as_deref() == Some(video.id.as_str())
@@ -227,6 +229,7 @@ pub fn draw_video_card_in_playlist(
                 is_playing,
                 is_buffering_this,
                 s_lock.playback_positions.get(&video.id).cloned(),
+                s_lock.watched_video_ids.contains(&video.id),
             )
         };
         let mut card_clicked = false;
@@ -363,6 +366,42 @@ pub fn draw_video_card_in_playlist(
                     {
                         *action = PendingAction::DismissNewVideo {
                             video_id: video.id.clone(),
+                        };
+                    }
+                    if can_dismiss
+                        && !video.channel_title.trim().is_empty()
+                        && ui
+                            .small_button("🚫")
+                            .on_hover_text(format!(
+                                "Block '{}' from appearing in feeds",
+                                video.channel_title
+                            ))
+                            .clicked()
+                    {
+                        *action = PendingAction::BlockChannel {
+                            channel_title: video.channel_title.clone(),
+                        };
+                    }
+                    if ui
+                        .small_button(if is_watched { "✔" } else { "○" })
+                        .on_hover_text(if is_watched {
+                            "Watched — click to mark as unwatched"
+                        } else {
+                            "Mark as watched"
+                        })
+                        .clicked()
+                    {
+                        *action = PendingAction::ToggleWatched {
+                            video_id: video.id.clone(),
+                        };
+                    }
+                    if ui
+                        .small_button("🕒")
+                        .on_hover_text("Save to Watch Later")
+                        .clicked()
+                    {
+                        *action = PendingAction::ToggleWatchLater {
+                            video: video.clone(),
                         };
                     }
                     if ui

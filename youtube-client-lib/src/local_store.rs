@@ -142,10 +142,69 @@ impl LocalProfileStore {
         }
     }
 
-    /// Load from the default OS app data path (`local_profile.json`).
+    /// Load from the active profile path (defaults to `local_profile.json`, or `profiles/<slug>.json`).
     pub fn load_default() -> Self {
+        let cfg = crate::config::load_config();
+        if let Some(ref prof) = cfg.active_profile {
+            let trimmed = prof.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+                return Self::load_profile(trimmed);
+            }
+        }
         let path = crate::config::resolve_app_data_path("local_profile.json");
         Self::load_or_new(path)
+    }
+
+    /// Load or create a named local profile workspace (`profiles/<slug>.json`).
+    pub fn load_profile(name: &str) -> Self {
+        let slug = crate::utils::sanitize_identifier(name).to_lowercase();
+        let rel = format!("profiles/{slug}.json");
+        let path = crate::config::resolve_app_data_path(&rel);
+        let store = Self::load_or_new(path);
+        {
+            let mut d = store.write_data();
+            d.profile_name = name.trim().to_string();
+        }
+        store
+    }
+
+    /// List all available local profile names (always includes `"Default"`).
+    pub fn list_profiles() -> Vec<String> {
+        let mut names = vec!["Default".to_string()];
+        let dir = crate::config::resolve_app_data_path("profiles");
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        if !stem.eq_ignore_ascii_case("default") {
+                            names.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Delete a named non-default local profile workspace file.
+    pub fn delete_profile(name: &str) -> Result<()> {
+        if name.trim().eq_ignore_ascii_case("default") {
+            return Err(YoutubeError::InvalidInput(
+                "Cannot delete the Default profile.".to_string(),
+            ));
+        }
+        let slug = crate::utils::sanitize_identifier(name).to_lowercase();
+        let path = crate::config::resolve_app_data_path(&format!("profiles/{slug}.json"));
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(YoutubeError::Io)?;
+        }
+        Ok(())
     }
 
     /// Path to the backing JSON file.

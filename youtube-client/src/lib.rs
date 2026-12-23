@@ -187,6 +187,34 @@ pub enum Commands {
         #[arg(long)]
         audio_quality: Option<String>,
 
+        /// Clip start timestamp (e.g. 01:15) for partial download (`--download-sections`)
+        #[arg(long)]
+        start: Option<String>,
+
+        /// Clip end timestamp (e.g. 02:45) for partial download (`--download-sections`)
+        #[arg(long)]
+        end: Option<String>,
+
+        /// Maximum download rate (e.g. 5M, 500K)
+        #[arg(long)]
+        limit_rate: Option<String>,
+
+        /// Download archive file to skip previously downloaded videos (`--download-archive`)
+        #[arg(long)]
+        archive: Option<PathBuf>,
+
+        /// Embed English subtitles into the downloaded video
+        #[arg(long, default_value_t = false)]
+        embed_subs: bool,
+
+        /// Embed metadata, chapters, and thumbnail into the downloaded file
+        #[arg(long, default_value_t = false)]
+        embed_metadata: bool,
+
+        /// Comma-separated SponsorBlock categories to cut out permanently (e.g. sponsor,selfpromo)
+        #[arg(long)]
+        sponsorblock_remove: Option<String>,
+
         /// Additional arguments passed directly to yt-dlp
         #[arg(long = "arg", allow_hyphen_values = true)]
         additional_args: Vec<String>,
@@ -375,6 +403,88 @@ pub enum Commands {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+
+    /// Fetch, search, or export a video's timed transcript (txt, srt, json)
+    Transcript {
+        /// The YouTube Video ID
+        #[arg(short, long)]
+        video_id: String,
+
+        /// Subtitle language code (default: en)
+        #[arg(long, default_value = "en")]
+        lang: String,
+
+        /// Optional keyword filter to search within the transcript
+        #[arg(short, long)]
+        search: Option<String>,
+
+        /// Output format: txt, srt, or json
+        #[arg(short, long, default_value = "txt")]
+        format: String,
+    },
+
+    /// Check external media dependencies (yt-dlp, ffmpeg, mpv, vlc) and optionally update yt-dlp
+    Doctor {
+        /// Run `yt-dlp -U` to self-update yt-dlp to the latest release
+        #[arg(long, default_value_t = false)]
+        update: bool,
+    },
+
+    /// Fetch zero-quota aggregated New Videos RSS feed across your subscriptions
+    Feed {
+        /// Maximum number of videos to display
+        #[arg(short, long, default_value_t = 25)]
+        limit: usize,
+
+        /// Output results as formatted JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Manage your local Watch Later queue (list, add, remove)
+    WatchLater {
+        /// Action: list, add, or remove
+        #[arg(default_value = "list")]
+        action: String,
+
+        /// Video ID (required for add/remove)
+        #[arg(short, long)]
+        video_id: Option<String>,
+
+        /// Optional video title (for add)
+        #[arg(short, long)]
+        title: Option<String>,
+
+        /// Output results as formatted JSON (for list)
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Manage Local Privacy Mode channel groups/folders (list, create, assign)
+    Groups {
+        /// Action: list, create, or assign
+        #[arg(default_value = "list")]
+        action: String,
+
+        /// Group name (required for create/assign)
+        #[arg(short, long)]
+        name: Option<String>,
+
+        /// Channel ID (required for assign)
+        #[arg(short, long)]
+        channel_id: Option<String>,
+    },
+
+    /// Add a video to an existing playlist
+    PlaylistAddVideo {
+        /// Target Playlist ID
+        #[arg(short, long)]
+        playlist_id: String,
+
+        /// Video ID to add
+        #[arg(short, long)]
+        video_id: String,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,6 +572,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             quality,
             resolution,
             audio_quality,
+            start,
+            end,
+            limit_rate,
+            archive,
+            embed_subs,
+            embed_metadata,
+            sponsorblock_remove,
             additional_args,
         } => {
             execute_download(
@@ -472,6 +589,13 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 quality,
                 resolution,
                 audio_quality,
+                start,
+                end,
+                limit_rate,
+                archive,
+                embed_subs,
+                embed_metadata,
+                sponsorblock_remove,
                 additional_args,
             )
             .await
@@ -524,5 +648,28 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             file,
             json,
         } => execute_history(&ctx, clear, remove, limit, file, json).await,
+        Commands::Transcript {
+            video_id,
+            lang,
+            search,
+            format,
+        } => execute_transcript(video_id, lang, search, format).await,
+        Commands::Doctor { update } => execute_doctor(update).await,
+        Commands::Feed { limit, json } => execute_feed(&ctx, limit, json).await,
+        Commands::WatchLater {
+            action,
+            video_id,
+            title,
+            json,
+        } => execute_watch_later(action, video_id, title, json).await,
+        Commands::Groups {
+            action,
+            name,
+            channel_id,
+        } => execute_groups(action, name, channel_id).await,
+        Commands::PlaylistAddVideo {
+            playlist_id,
+            video_id,
+        } => execute_playlist_add_video(&ctx, playlist_id, video_id).await,
     }
 }

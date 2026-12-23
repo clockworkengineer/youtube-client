@@ -22,6 +22,7 @@ pub struct PlayerDockParams<'a> {
     pub has_prev_queue: bool,
     pub repeat_mode: youtube_client_lib::RepeatMode,
     pub show_queue_drawer: bool,
+    pub sleep_remaining_secs: Option<u64>,
 }
 
 /// Render the bottom playback transport dock using an injected [`PlaybackController`].
@@ -163,6 +164,26 @@ pub fn render_player_dock(
             {
                 action = Some(PendingAction::ToggleQueueDrawer);
             }
+
+            let sleep_label = match params.sleep_remaining_secs {
+                Some(rem) => format!("🌙 {}m", rem.div_ceil(60)),
+                None => "🌙".to_string(),
+            };
+            ui.menu_button(sleep_label, |ui| {
+                ui.label(egui::RichText::new("Sleep Timer").strong().small());
+                if ui.button("Off").clicked() {
+                    action = Some(PendingAction::SetSleepTimer { minutes: None });
+                    ui.close_menu();
+                }
+                for mins in [15u64, 30, 45, 60] {
+                    if ui.button(format!("{mins} minutes")).clicked() {
+                        action = Some(PendingAction::SetSleepTimer {
+                            minutes: Some(mins),
+                        });
+                        ui.close_menu();
+                    }
+                }
+            });
 
             if !params.title.is_empty() {
                 ui.add_space(10.0);

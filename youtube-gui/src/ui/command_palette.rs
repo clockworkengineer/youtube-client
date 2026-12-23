@@ -85,6 +85,7 @@ pub fn render_command_palette(
                         ("🆕 Go to New Videos Feed", PendingAction::GoToNewVideos),
                         ("📂 Go to Playlists", PendingAction::LoadPlaylists),
                         ("📁 Go to Offline Library", PendingAction::GoToLibrary),
+                        ("⬇ Go to Downloads Manager", PendingAction::GoToDownloads),
                         ("⏱ Go to Watch History", PendingAction::GoToHistory),
                         ("⚙ Go to Settings", PendingAction::GoToSettings),
                         ("📋 Toggle Up Next Queue", PendingAction::ToggleQueueDrawer),

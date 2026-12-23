@@ -15,6 +15,13 @@ pub async fn execute_download(
     quality: Option<String>,
     resolution: Option<String>,
     audio_quality: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    limit_rate: Option<String>,
+    archive: Option<PathBuf>,
+    embed_subs: bool,
+    embed_metadata: bool,
+    sponsorblock_remove: Option<String>,
     additional_args: Vec<String>,
 ) -> anyhow::Result<()> {
     let format = match format_str.to_lowercase().as_str() {
@@ -52,6 +59,23 @@ pub async fn execute_download(
     if let Some(aq) = audio_quality {
         let bitrate = youtube_client_lib::download::AudioBitrate::from_str_loose(&aq);
         options = options.with_audio_bitrate(bitrate);
+    }
+    if start.is_some() || end.is_some() {
+        let s = start.unwrap_or_else(|| "0:00".to_string());
+        let e = end.unwrap_or_else(|| "inf".to_string());
+        options = options.with_sections(format!("*{s}-{e}"));
+    }
+    if let Some(rate) = limit_rate {
+        options = options.with_rate_limit(rate);
+    }
+    if let Some(arch) = archive {
+        options = options.with_archive_file(arch);
+    }
+    options = options
+        .with_embed_subtitles(embed_subs)
+        .with_embed_metadata(embed_metadata);
+    if let Some(cats) = sponsorblock_remove {
+        options = options.with_sponsorblock_remove(cats);
     }
     for arg in additional_args {
         options = options.with_arg(arg);

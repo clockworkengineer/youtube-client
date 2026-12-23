@@ -60,6 +60,7 @@ struct YoutubeGuiApp {
     applied_theme: String,
     command_palette_open: bool,
     command_palette_query: String,
+    shortcuts_modal_open: bool,
 }
 
 impl YoutubeGuiApp {
@@ -128,6 +129,7 @@ impl YoutubeGuiApp {
             logging_in: false,
             login_error: None,
             downloads,
+            download_metadata: HashMap::new(),
             download_cancel_tokens: HashMap::new(),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             library_items: Vec::new(),
@@ -164,6 +166,7 @@ impl YoutubeGuiApp {
                 .active_profile
                 .clone()
                 .unwrap_or_else(|| "default".to_string()),
+            channel_speeds: config.channel_speeds.clone().unwrap_or_default(),
             last_feed_refresh: None,
             distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
             dep_health,
@@ -219,6 +222,7 @@ impl YoutubeGuiApp {
             applied_theme: initial_theme,
             command_palette_open: false,
             command_palette_query: String::new(),
+            shortcuts_modal_open: false,
         }
     }
 
@@ -374,6 +378,7 @@ impl eframe::App for YoutubeGuiApp {
             has_history,
             is_login,
             player_title,
+            player_video_id,
             player_playing,
             player_buffering,
             player_pos,
@@ -381,6 +386,7 @@ impl eframe::App for YoutubeGuiApp {
             player_speed,
             is_external_mpv,
             player_ab_loop,
+            player_sponsor_segments,
             queue_len,
             has_prev_queue,
             repeat_mode,
@@ -401,6 +407,7 @@ impl eframe::App for YoutubeGuiApp {
                 !s.view_history.is_empty(),
                 matches!(s.current_view, View::Login),
                 s.player_state.current_title.clone(),
+                s.player_state.current_video_id.clone(),
                 s.player_state.playing,
                 s.player_state.buffering,
                 s.player_state.position_secs,
@@ -408,6 +415,12 @@ impl eframe::App for YoutubeGuiApp {
                 s.player_state.playback_speed,
                 s.player_state.is_external_mpv,
                 s.player_state.ab_loop,
+                s.player_state
+                    .current_video_id
+                    .as_ref()
+                    .and_then(|vid| s.sponsor_segments.get(vid))
+                    .cloned()
+                    .unwrap_or_default(),
                 s.queue.len(),
                 s.queue.has_previous(),
                 s.queue.repeat_mode(),
@@ -472,9 +485,13 @@ impl eframe::App for YoutubeGuiApp {
                 }
 
                 if !wants_kb {
-                    // Slash (/) focuses search bar
+                    // Slash (/) focuses search bar; Shift+? opens Keyboard Shortcuts Cheat-Sheet
                     if i.key_pressed(egui::Key::Slash) {
-                        focus_top_search = true;
+                        if i.modifiers.shift {
+                            self.shortcuts_modal_open = !self.shortcuts_modal_open;
+                        } else {
+                            focus_top_search = true;
+                        }
                     }
 
                     // Space toggles pause/resume when media is loaded
@@ -570,6 +587,7 @@ impl eframe::App for YoutubeGuiApp {
                 HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone());
             let dock_params = PlayerDockParams {
                 title: &player_title,
+                video_id: player_video_id.as_deref(),
                 playing: player_playing,
                 buffering: player_buffering,
                 is_external_mpv,
@@ -582,6 +600,7 @@ impl eframe::App for YoutubeGuiApp {
                 show_queue_drawer,
                 sleep_remaining_secs,
                 ab_loop: player_ab_loop,
+                sponsor_segments: &player_sponsor_segments,
             };
             if let Some(a) = render_player_dock(
                 ctx,
@@ -650,6 +669,13 @@ impl eframe::App for YoutubeGuiApp {
                     {
                         self.command_palette_open = true;
                         self.command_palette_query.clear();
+                    }
+                    if ui
+                        .button("❓")
+                        .on_hover_text("Keyboard Shortcuts Cheat-Sheet (?)")
+                        .clicked()
+                    {
+                        self.shortcuts_modal_open = !self.shortcuts_modal_open;
                     }
                 });
                 ui.add_space(5.0);
@@ -997,6 +1023,45 @@ impl eframe::App for YoutubeGuiApp {
             }
         }
 
+        if self.shortcuts_modal_open {
+            let mut keep_open = true;
+            egui::Window::new("⌨ Keyboard Shortcuts (?)")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .default_width(420.0)
+                .open(&mut keep_open)
+                .show(ctx, |ui| {
+                    egui::Grid::new("shortcuts_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            let rows = [
+                                ("Ctrl + K", "Open Universal Command Palette"),
+                                ("Ctrl + F  or  /", "Focus global search bar"),
+                                ("?", "Toggle this Shortcuts Cheat-Sheet"),
+                                ("Space  or  K", "Play / Pause active media"),
+                                ("J  /  L", "Seek backward / forward 10 seconds"),
+                                ("M", "Mute / Unmute audio"),
+                                ("[  /  ]", "Decrease / Increase playback speed"),
+                                ("F5  or  Ctrl + R", "Refresh current view"),
+                                ("Esc  or  Alt + Left", "Navigate Back"),
+                                ("Ctrl + S", "Save Settings (in Settings view)"),
+                                ("Alt + 1 .. 8", "Switch tabs (Subs, New, Playlists, Library, History, Settings, About, Downloads)"),
+                            ];
+                            for (key, desc) in rows {
+                                ui.label(egui::RichText::new(key).monospace().strong());
+                                ui.label(desc);
+                                ui.end_row();
+                            }
+                        });
+                });
+            if !keep_open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.shortcuts_modal_open = false;
+            }
+        }
+
         dispatch_pending_action(action, &self.state, &self.audio_tx, ctx);
     }
 }
@@ -1089,6 +1154,7 @@ mod gui_coverage_tests {
             logging_in: false,
             login_error: None,
             downloads: HashMap::new(),
+            download_metadata: HashMap::new(),
             download_cancel_tokens: HashMap::new(),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             library_items: vec![
@@ -1162,6 +1228,7 @@ mod gui_coverage_tests {
             pending_auto_action: None,
             active_theme: "dark".to_string(),
             active_profile: "default".to_string(),
+            channel_speeds: HashMap::new(),
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
@@ -1555,6 +1622,7 @@ mod gui_actions_and_branches_tests {
             logging_in: false,
             login_error: None,
             downloads: HashMap::new(),
+            download_metadata: HashMap::new(),
             download_cancel_tokens: HashMap::new(),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             library_items: Vec::new(),
@@ -1588,6 +1656,7 @@ mod gui_actions_and_branches_tests {
             pending_auto_action: None,
             active_theme: "dark".into(),
             active_profile: "default".into(),
+            channel_speeds: HashMap::new(),
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),

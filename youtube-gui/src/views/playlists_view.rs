@@ -21,6 +21,15 @@ pub fn render_playlists_view(
         .data_mut(|d| d.get_temp::<Option<String>>(confirm_del_id))
         .flatten();
 
+    let edit_pl_id = ui.make_persistent_id("edit_playlist_id");
+    let edit_title_id = ui.make_persistent_id("edit_playlist_title");
+    let mut editing_id: Option<String> = ui
+        .data_mut(|d| d.get_temp::<Option<String>>(edit_pl_id))
+        .flatten();
+    let mut editing_title = ui
+        .data_mut(|d| d.get_temp::<String>(edit_title_id))
+        .unwrap_or_default();
+
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("📂 Your Playlists")
@@ -190,9 +199,46 @@ pub fn render_playlists_view(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                let is_editing =
+                                                    editing_id.as_deref() == Some(list.id.as_str());
                                                 let is_confirming = pending_delete_id.as_deref()
                                                     == Some(list.id.as_str());
-                                                if is_confirming {
+                                                if is_editing {
+                                                    interact_with_card = false;
+                                                    if ui.button("Cancel").clicked() {
+                                                        editing_id = None;
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !editing_title.trim().is_empty(),
+                                                            egui::Button::new("✔ Save"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action =
+                                                            Some(PendingAction::UpdatePlaylist {
+                                                                playlist_id: list.id.clone(),
+                                                                title: editing_title
+                                                                    .trim()
+                                                                    .to_string(),
+                                                                description: if list
+                                                                    .description
+                                                                    .is_empty()
+                                                                {
+                                                                    None
+                                                                } else {
+                                                                    Some(list.description.clone())
+                                                                },
+                                                            });
+                                                        editing_id = None;
+                                                    }
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut editing_title,
+                                                        )
+                                                        .desired_width(160.0),
+                                                    );
+                                                } else if is_confirming {
                                                     interact_with_card = false;
                                                     if ui.button("Cancel").clicked() {
                                                         pending_delete_id = None;
@@ -220,17 +266,43 @@ pub fn render_playlists_view(
                                                                 255, 180, 100,
                                                             )),
                                                     );
-                                                } else if ui
-                                                    .button(egui::RichText::new("🗑 Delete").color(
-                                                        egui::Color32::from_rgb(255, 110, 110),
-                                                    ))
-                                                    .on_hover_text(
-                                                        "Delete this playlist from YouTube",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    interact_with_card = false;
-                                                    pending_delete_id = Some(list.id.clone());
+                                                } else {
+                                                    if ui
+                                                        .button(egui::RichText::new("🗑 Delete").color(
+                                                            egui::Color32::from_rgb(255, 110, 110),
+                                                        ))
+                                                        .on_hover_text(
+                                                            "Delete this playlist from YouTube",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        interact_with_card = false;
+                                                        pending_delete_id = Some(list.id.clone());
+                                                    }
+                                                    if ui
+                                                        .button("✏ Rename")
+                                                        .on_hover_text("Rename this playlist")
+                                                        .clicked()
+                                                    {
+                                                        interact_with_card = false;
+                                                        editing_id = Some(list.id.clone());
+                                                        editing_title = list.title.clone();
+                                                    }
+                                                    if ui
+                                                        .button("📤 M3U8")
+                                                        .on_hover_text(
+                                                            "Export playlist to .m3u8 file (VLC / MPV)",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        interact_with_card = false;
+                                                        action = Some(
+                                                            PendingAction::ExportPlaylistM3u8 {
+                                                                playlist_id: list.id.clone(),
+                                                                title: list.title.clone(),
+                                                            },
+                                                        );
+                                                    }
                                                 }
                                             },
                                         );
@@ -267,7 +339,11 @@ pub fn render_playlists_view(
         }
     }
 
-    ui.data_mut(|d| d.insert_temp(confirm_del_id, pending_delete_id));
+    ui.data_mut(|d| {
+        d.insert_temp(confirm_del_id, pending_delete_id);
+        d.insert_temp(edit_pl_id, editing_id);
+        d.insert_temp(edit_title_id, editing_title);
+    });
 
     action
 }

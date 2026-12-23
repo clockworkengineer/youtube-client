@@ -120,3 +120,96 @@ pub fn save_string_set_to_file(path: &Path, set: &HashSet<String>) -> Result<(),
     let list: Vec<&String> = set.iter().collect();
     write_json_atomic(path, &list)
 }
+
+/// Aggregated local watch-time insights computed from watch history & completed video IDs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WatchAnalytics {
+    pub total_watched_secs: f64,
+    pub in_progress_count: usize,
+    pub completed_count: usize,
+    pub top_channels: Vec<(String, usize)>,
+}
+
+/// Compute local watch-time analytics from playback positions and completed video IDs.
+pub fn compute_watch_analytics(
+    positions: &HashMap<String, PlaybackProgress>,
+    watched_ids: &HashSet<String>,
+) -> WatchAnalytics {
+    let mut total_secs = 0.0_f64;
+    let mut channel_counts: HashMap<String, usize> = HashMap::new();
+    for prog in positions.values() {
+        total_secs += prog.position_secs.max(0.0) as f64;
+        if let Some(ref ch) = prog.channel_title {
+            let trimmed = ch.trim();
+            if !trimmed.is_empty() {
+                *channel_counts.entry(trimmed.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut top_channels: Vec<(String, usize)> = channel_counts.into_iter().collect();
+    top_channels.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_channels.truncate(3);
+
+    WatchAnalytics {
+        total_watched_secs: total_secs,
+        in_progress_count: positions.len(),
+        completed_count: watched_ids.len(),
+        top_channels,
+    }
+}
+
+/// Export watch progress history to RFC-4180 CSV format.
+pub fn export_watch_history_csv(positions: &HashMap<String, PlaybackProgress>) -> String {
+    let mut entries: Vec<(&String, &PlaybackProgress)> = positions.iter().collect();
+    entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated_at));
+    let mut out =
+        String::from("video_id,title,channel,position_secs,duration_secs,updated_at,url\n");
+    for (vid, p) in entries {
+        let esc = |s: &str| {
+            if s.contains([',', '"', '\n', '\r']) {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        };
+        let title = esc(p.title.as_deref().unwrap_or(""));
+        let channel = esc(p.channel_title.as_deref().unwrap_or(""));
+        out.push_str(&format!(
+            "{},{},{},{:.1},{:.1},{},https://www.youtube.com/watch?v={}\n",
+            vid, title, channel, p.position_secs, p.duration_secs, p.updated_at, vid
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_watch_analytics_and_csv_export() {
+        let mut map = HashMap::new();
+        map.insert(
+            "dQw4w9WgXcQ".to_string(),
+            PlaybackProgress {
+                position_secs: 120.0,
+                duration_secs: 240.0,
+                updated_at: 1000,
+                title: Some("Video, One".to_string()),
+                channel_title: Some("Rust Channel".to_string()),
+                channel_id: None,
+                thumbnail_url: None,
+            },
+        );
+        let watched = HashSet::from(["abc123XYZ89".to_string()]);
+        let stats = compute_watch_analytics(&map, &watched);
+        assert_eq!(stats.in_progress_count, 1);
+        assert_eq!(stats.completed_count, 1);
+        assert!((stats.total_watched_secs - 120.0).abs() < 0.01);
+        assert_eq!(stats.top_channels, vec![("Rust Channel".to_string(), 1)]);
+
+        let csv = export_watch_history_csv(&map);
+        assert!(csv.contains("\"Video, One\""));
+        assert!(csv.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+}

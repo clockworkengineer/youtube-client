@@ -111,6 +111,7 @@ pub struct AppState {
     pub logging_in: bool,
     pub login_error: Option<String>,
     pub downloads: HashMap<String, DownloadStatus>,
+    pub download_metadata: HashMap<String, (String, bool)>,
     pub download_cancel_tokens: HashMap<String, tokio_util::sync::CancellationToken>,
     pub download_semaphore: Arc<tokio::sync::Semaphore>,
     pub library_items: Vec<youtube_client_lib::utils::DownloadedItem>,
@@ -144,6 +145,7 @@ pub struct AppState {
     pub pending_auto_action: Option<PendingAction>,
     pub active_theme: String,
     pub active_profile: String,
+    pub channel_speeds: HashMap<String, f32>,
     pub last_feed_refresh: Option<std::time::Instant>,
     pub distraction_free_mode: bool,
     pub dep_health: youtube_client_lib::utils::DependencyHealth,
@@ -394,6 +396,42 @@ pub enum PendingAction {
     CancelDownload {
         video_id: String,
     },
+    BatchDownloadUrls {
+        raw_input: String,
+        is_audio: bool,
+    },
+    RetryFailedDownload {
+        video_id: String,
+    },
+    RetryAllFailedDownloads,
+    ClearCompletedDownloads,
+    ClearFailedDownloads,
+    SubscribeByUrl {
+        input: String,
+    },
+    SyncChannel {
+        channel_id: String,
+        is_audio: bool,
+        limit: usize,
+    },
+    SetChannelSpeed {
+        channel_id: String,
+        speed: Option<f32>,
+    },
+    PlayOfflineLibrary {
+        items: Vec<youtube_client_lib::utils::DownloadedItem>,
+        shuffle: bool,
+    },
+    UpdatePlaylist {
+        playlist_id: String,
+        title: String,
+        description: Option<String>,
+    },
+    ExportPlaylistM3u8 {
+        playlist_id: String,
+        title: String,
+    },
+    ExportHistoryCsv,
     DownloadPlaylist {
         videos: Vec<Video>,
         is_audio: bool,

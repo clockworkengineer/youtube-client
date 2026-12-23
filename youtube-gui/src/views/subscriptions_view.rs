@@ -29,6 +29,11 @@ pub fn render_subscriptions_view(
         .data_mut(|d| d.get_temp::<String>(new_group_id))
         .unwrap_or_default();
 
+    let sub_url_id = ui.make_persistent_id("subs_add_channel_url_input");
+    let mut sub_url_input = ui
+        .data_mut(|d| d.get_temp::<String>(sub_url_id))
+        .unwrap_or_default();
+
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("📺 Subscriptions")
@@ -54,6 +59,30 @@ pub fn render_subscriptions_view(
         }
     });
     ui.add_space(8.0);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("➕ Add Channel:");
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut sub_url_input)
+                .hint_text("Paste channel URL, @handle, or UC... ID...")
+                .desired_width(260.0),
+        );
+        let can_sub = !sub_url_input.trim().is_empty();
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_sub;
+        if (ui
+            .add_enabled(can_sub, egui::Button::new("➕ Subscribe"))
+            .on_hover_text("Subscribe by YouTube channel URL, @handle, or Channel ID")
+            .clicked()
+            || enter)
+            && can_sub
+        {
+            action = Some(PendingAction::SubscribeByUrl {
+                input: sub_url_input.trim().to_string(),
+            });
+            sub_url_input.clear();
+        }
+    });
+    ui.add_space(6.0);
 
     ui.horizontal_wrapped(|ui| {
         ui.label("🔎 Filter:");
@@ -99,6 +128,7 @@ pub fn render_subscriptions_view(
     ui.data_mut(|d| {
         d.insert_temp(sel_group_id, selected_group.clone());
         d.insert_temp(new_group_id, new_group_input);
+        d.insert_temp(sub_url_id, sub_url_input);
     });
 
     ui.add_space(8.0);

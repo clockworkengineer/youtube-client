@@ -68,6 +68,9 @@ pub struct Config {
     pub invidious_instances: Option<Vec<String>>,
     /// Active Local Privacy Mode workspace profile name (defaults to "Default")
     pub active_profile: Option<String>,
+    /// Optional per-channel playback speed overrides (`channel_id -> speed`, e.g. `1.5`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_speeds: Option<std::collections::HashMap<String, f32>>,
 }
 
 /// Segregated authentication & privacy settings view (Interface Segregation Principle).
@@ -118,6 +121,30 @@ pub struct UiConfig {
 }
 
 impl Config {
+    /// Look up any saved per-channel playback speed override.
+    pub fn channel_speed(&self, channel_id: &str) -> Option<f32> {
+        self.channel_speeds
+            .as_ref()
+            .and_then(|m| m.get(channel_id).copied())
+    }
+
+    /// Set or clear a per-channel playback speed override.
+    pub fn set_channel_speed(&mut self, channel_id: impl Into<String>, speed: Option<f32>) {
+        let cid = channel_id.into();
+        match speed {
+            Some(s) => {
+                self.channel_speeds
+                    .get_or_insert_with(std::collections::HashMap::new)
+                    .insert(cid, s.clamp(0.25, 3.0));
+            }
+            None => {
+                if let Some(map) = &mut self.channel_speeds {
+                    map.remove(&cid);
+                }
+            }
+        }
+    }
+
     /// Project only authentication and privacy settings.
     pub fn auth_config(&self) -> AuthConfig {
         AuthConfig {
@@ -423,6 +450,7 @@ impl Config {
             download_rate_limit: self.download_rate_limit.or(fallback.download_rate_limit),
             invidious_instances: self.invidious_instances.or(fallback.invidious_instances),
             active_profile: self.active_profile.or(fallback.active_profile),
+            channel_speeds: self.channel_speeds.or(fallback.channel_speeds),
         }
     }
 }

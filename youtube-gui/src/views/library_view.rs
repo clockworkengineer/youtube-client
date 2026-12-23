@@ -13,9 +13,19 @@ pub enum LibraryFilter {
     Video,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySortOrder {
+    #[default]
+    Newest,
+    Oldest,
+    NameAsc,
+    LargestFirst,
+}
+
 #[derive(Default)]
 pub struct LibraryViewState {
     pub filter: LibraryFilter,
+    pub sort_order: LibrarySortOrder,
     pub search_query: String,
     pub delete_confirm: Option<PathBuf>,
 }
@@ -70,6 +80,30 @@ pub fn render_library_view(
                 path: downloads_dir.clone(),
             });
         }
+        if !all_items.is_empty() {
+            if ui
+                .button("▶ Play All")
+                .on_hover_text("Queue all currently filtered offline files and start playing")
+                .clicked()
+            {
+                let items = filter_and_sort_library(&all_items, view_state);
+                action = Some(PendingAction::PlayOfflineLibrary {
+                    items,
+                    shuffle: false,
+                });
+            }
+            if ui
+                .button("🔀 Shuffle All")
+                .on_hover_text("Shuffle and play all currently filtered offline files")
+                .clicked()
+            {
+                let items = filter_and_sort_library(&all_items, view_state);
+                action = Some(PendingAction::PlayOfflineLibrary {
+                    items,
+                    shuffle: true,
+                });
+            }
+        }
     });
 
     ui.add_space(8.0);
@@ -111,33 +145,47 @@ pub fn render_library_view(
         {
             view_state.search_query.clear();
         }
+
+        ui.separator();
+        let sort_label = match view_state.sort_order {
+            LibrarySortOrder::Newest => "Newest",
+            LibrarySortOrder::Oldest => "Oldest",
+            LibrarySortOrder::NameAsc => "Name A–Z",
+            LibrarySortOrder::LargestFirst => "Largest",
+        };
+        egui::ComboBox::from_id_source("library_sort_cb")
+            .selected_text(format!("Sort: {sort_label}"))
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut view_state.sort_order,
+                    LibrarySortOrder::Newest,
+                    "Newest",
+                );
+                ui.selectable_value(
+                    &mut view_state.sort_order,
+                    LibrarySortOrder::Oldest,
+                    "Oldest",
+                );
+                ui.selectable_value(
+                    &mut view_state.sort_order,
+                    LibrarySortOrder::NameAsc,
+                    "Name A–Z",
+                );
+                ui.selectable_value(
+                    &mut view_state.sort_order,
+                    LibrarySortOrder::LargestFirst,
+                    "Largest First",
+                );
+            });
     });
 
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
 
-    // Filter items based on active criteria
-    let query_lower = view_state.search_query.trim().to_lowercase();
-    let filtered: Vec<&DownloadedItem> = all_items
-        .iter()
-        .filter(|item| match view_state.filter {
-            LibraryFilter::All => true,
-            LibraryFilter::Audio => item.is_audio,
-            LibraryFilter::Video => !item.is_audio,
-        })
-        .filter(|item| {
-            if query_lower.is_empty() {
-                true
-            } else {
-                item.file_name.to_lowercase().contains(&query_lower)
-                    || item
-                        .video_id
-                        .as_deref()
-                        .is_some_and(|id| id.to_lowercase().contains(&query_lower))
-            }
-        })
-        .collect();
+    // Filter and sort items based on active criteria
+    let filtered = filter_and_sort_library(&all_items, view_state);
 
     if filtered.is_empty() {
         ui.vertical_centered(|ui| {
@@ -270,6 +318,28 @@ pub fn render_library_view(
                                 });
                             }
 
+                            // Add offline file to playback queue
+                            if ui
+                                .button("+ Queue")
+                                .on_hover_text("Add this offline file to the Up Next queue")
+                                .clicked()
+                            {
+                                action = Some(PendingAction::EnqueueVideo {
+                                    item: youtube_client_lib::QueueItem {
+                                        video_id: item
+                                            .video_id
+                                            .clone()
+                                            .unwrap_or_else(|| item.file_name.clone()),
+                                        title: item.file_name.clone(),
+                                        channel_title: "Offline Library".to_string(),
+                                        thumbnail_url: String::new(),
+                                        is_audio: item.is_audio,
+                                        local_path: Some(item.path.clone()),
+                                    },
+                                    play_next: false,
+                                });
+                            }
+
                             // Play / Resume
                             let start_secs = item
                                 .video_id
@@ -312,4 +382,47 @@ pub fn render_library_view(
     });
 
     action
+}
+
+fn filter_and_sort_library(
+    all_items: &[DownloadedItem],
+    view_state: &LibraryViewState,
+) -> Vec<DownloadedItem> {
+    let query_lower = view_state.search_query.trim().to_lowercase();
+    let mut filtered: Vec<DownloadedItem> = all_items
+        .iter()
+        .filter(|item| match view_state.filter {
+            LibraryFilter::All => true,
+            LibraryFilter::Audio => item.is_audio,
+            LibraryFilter::Video => !item.is_audio,
+        })
+        .filter(|item| {
+            if query_lower.is_empty() {
+                true
+            } else {
+                item.file_name.to_lowercase().contains(&query_lower)
+                    || item
+                        .video_id
+                        .as_deref()
+                        .is_some_and(|id| id.to_lowercase().contains(&query_lower))
+            }
+        })
+        .cloned()
+        .collect();
+
+    match view_state.sort_order {
+        LibrarySortOrder::Newest => {
+            filtered.sort_by_key(|i| std::cmp::Reverse(i.modified_secs));
+        }
+        LibrarySortOrder::Oldest => {
+            filtered.sort_by_key(|i| i.modified_secs);
+        }
+        LibrarySortOrder::NameAsc => {
+            filtered.sort_by_key(|a| a.file_name.to_lowercase());
+        }
+        LibrarySortOrder::LargestFirst => {
+            filtered.sort_by_key(|i| std::cmp::Reverse(i.size_bytes));
+        }
+    }
+    filtered
 }

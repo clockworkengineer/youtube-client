@@ -13,10 +13,23 @@ pub fn render_downloads_view(
 ) -> Option<PendingAction> {
     let mut action = None;
 
-    let (downloads, downloads_dir) = {
+    let (downloads, download_metadata, downloads_dir) = {
         let s = lock_state(state);
-        (s.downloads.clone(), s.downloads_dir.clone())
+        (
+            s.downloads.clone(),
+            s.download_metadata.clone(),
+            s.downloads_dir.clone(),
+        )
     };
+
+    let batch_input_id = ui.make_persistent_id("downloads_batch_urls_input");
+    let batch_audio_id = ui.make_persistent_id("downloads_batch_is_audio");
+    let mut batch_input = ui
+        .data_mut(|d| d.get_temp::<String>(batch_input_id))
+        .unwrap_or_default();
+    let mut batch_audio = ui
+        .data_mut(|d| d.get_temp::<bool>(batch_audio_id))
+        .unwrap_or(false);
 
     let mut active = Vec::new();
     let mut failed = Vec::new();
@@ -68,6 +81,62 @@ pub fn render_downloads_view(
         {
             action = Some(PendingAction::GoToLibrary);
         }
+        if !failed.is_empty()
+            && ui
+                .button(format!("🔄 Retry All Failed ({})", failed.len()))
+                .clicked()
+        {
+            action = Some(PendingAction::RetryAllFailedDownloads);
+        }
+        if !failed.is_empty() && ui.button("🧹 Clear Failed").clicked() {
+            action = Some(PendingAction::ClearFailedDownloads);
+        }
+        if !finished.is_empty() && ui.button("🧹 Clear Completed").clicked() {
+            action = Some(PendingAction::ClearCompletedDownloads);
+        }
+    });
+
+    ui.add_space(8.0);
+    // Pro Batch URL Paste Downloader
+    ui.group(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("📋 Batch URL Paste Downloader")
+                    .strong()
+                    .size(14.0),
+            );
+            ui.selectable_value(&mut batch_audio, false, "🎬 MP4 Video");
+            ui.selectable_value(&mut batch_audio, true, "🎵 MP3 Audio");
+            let detected = youtube_client_lib::extract_batch_video_ids(&batch_input).len();
+            let can_go = detected > 0;
+            if ui
+                .add_enabled(
+                    can_go,
+                    egui::Button::new(format!(
+                        "⬇ Download {detected} URL{}",
+                        if detected == 1 { "" } else { "s" }
+                    )),
+                )
+                .clicked()
+            {
+                action = Some(PendingAction::BatchDownloadUrls {
+                    raw_input: batch_input.clone(),
+                    is_audio: batch_audio,
+                });
+                batch_input.clear();
+            }
+        });
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut batch_input)
+                .hint_text("Paste one or more YouTube URLs or Video IDs (one per line or space-separated)...")
+                .desired_rows(2)
+                .desired_width(ui.available_width()),
+        );
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(batch_input_id, batch_input);
+        d.insert_temp(batch_audio_id, batch_audio);
     });
 
     ui.add_space(8.0);
@@ -105,10 +174,15 @@ pub fn render_downloads_view(
                 );
                 ui.add_space(4.0);
                 for (vid, prog) in &active {
+                    let display_title = download_metadata
+                        .get(vid)
+                        .map(|(t, is_a)| format!("{} {t}", if *is_a { "🎵" } else { "🎬" }))
+                        .unwrap_or_else(|| vid.clone());
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(egui::RichText::new(vid).monospace().strong());
+                            ui.label(egui::RichText::new(&display_title).strong())
+                                .on_hover_text(format!("Video ID: {vid}"));
                             if let Some(pct) = parse_progress_percentage(prog) {
                                 ui.add(
                                     egui::ProgressBar::new(pct)
@@ -151,13 +225,29 @@ pub fn render_downloads_view(
                 );
                 ui.add_space(4.0);
                 for (vid, err) in &failed {
+                    let display_title = download_metadata
+                        .get(vid)
+                        .map(|(t, _)| t.clone())
+                        .unwrap_or_else(|| vid.clone());
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(vid).monospace().strong());
+                            ui.label(egui::RichText::new(&display_title).strong())
+                                .on_hover_text(format!("Video ID: {vid}"));
                             ui.label(
-                                egui::RichText::new(youtube_client_lib::utils::truncate(err, 120))
+                                egui::RichText::new(youtube_client_lib::utils::truncate(err, 100))
                                     .small()
                                     .color(egui::Color32::from_rgb(255, 160, 160)),
+                            )
+                            .on_hover_text(err);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("🔄 Retry").clicked() {
+                                        action = Some(PendingAction::RetryFailedDownload {
+                                            video_id: vid.clone(),
+                                        });
+                                    }
+                                },
                             );
                         });
                     });

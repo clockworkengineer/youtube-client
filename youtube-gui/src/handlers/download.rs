@@ -79,6 +79,110 @@ pub fn handle_download_action(
             }
             true
         }
+        PendingAction::BatchDownloadUrls {
+            raw_input,
+            is_audio,
+        } => {
+            let ids = youtube_client_lib::extract_batch_video_ids(raw_input);
+            if ids.is_empty() {
+                let mut s = lock_state(state);
+                s.set_toast(
+                    "No valid YouTube URLs or Video IDs found in pasted text.",
+                    true,
+                );
+                return true;
+            }
+            for vid in &ids {
+                let video = youtube_client_lib::Video::new(
+                    vid.clone(),
+                    format!("YouTube Video ({vid})"),
+                    "",
+                    "",
+                    format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                    "",
+                );
+                spawn_download(state.clone(), ctx.clone(), video, *is_audio, None, None);
+            }
+            let mut s = lock_state(state);
+            let kind = if *is_audio { "MP3 audio" } else { "MP4 video" };
+            s.set_toast(
+                format!("Queued {} pasted URL(s) for {kind} download.", ids.len()),
+                false,
+            );
+            true
+        }
+        PendingAction::RetryFailedDownload { video_id } => {
+            let (title, is_audio) = {
+                let s = lock_state(state);
+                s.download_metadata
+                    .get(video_id)
+                    .cloned()
+                    .unwrap_or_else(|| (format!("YouTube Video ({video_id})"), false))
+            };
+            let video = youtube_client_lib::Video::new(
+                video_id.clone(),
+                title,
+                "",
+                "",
+                format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"),
+                "",
+            );
+            spawn_download(state.clone(), ctx.clone(), video, is_audio, None, None);
+            true
+        }
+        PendingAction::RetryAllFailedDownloads => {
+            let failed_items: Vec<(String, String, bool)> = {
+                let s = lock_state(state);
+                s.downloads
+                    .iter()
+                    .filter_map(|(vid, st)| {
+                        if matches!(st, youtube_client_lib::utils::DownloadStatus::Failed(_)) {
+                            let (title, is_audio) = s
+                                .download_metadata
+                                .get(vid)
+                                .cloned()
+                                .unwrap_or_else(|| (format!("YouTube Video ({vid})"), false));
+                            Some((vid.clone(), title, is_audio))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+            let count = failed_items.len();
+            for (vid, title, is_audio) in failed_items {
+                let video = youtube_client_lib::Video::new(
+                    vid.clone(),
+                    title,
+                    "",
+                    "",
+                    format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                    "",
+                );
+                spawn_download(state.clone(), ctx.clone(), video, is_audio, None, None);
+            }
+            let mut s = lock_state(state);
+            s.set_toast(format!("Retrying {count} failed download(s)..."), false);
+            true
+        }
+        PendingAction::ClearCompletedDownloads => {
+            let mut s = lock_state(state);
+            s.downloads.retain(|_, st| {
+                !matches!(st, youtube_client_lib::utils::DownloadStatus::Finished(_))
+            });
+            s.set_toast("Cleared completed downloads from session list.", false);
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::ClearFailedDownloads => {
+            let mut s = lock_state(state);
+            s.downloads.retain(|_, st| {
+                !matches!(st, youtube_client_lib::utils::DownloadStatus::Failed(_))
+            });
+            s.set_toast("Cleared failed downloads from session list.", false);
+            ctx.request_repaint();
+            true
+        }
         _ => false,
     }
 }

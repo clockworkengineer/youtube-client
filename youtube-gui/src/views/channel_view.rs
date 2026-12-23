@@ -26,6 +26,16 @@ pub fn render_channel_view(
         .data_mut(|d| d.get_temp::<bool>(unsub_confirm_id))
         .unwrap_or(false);
 
+    let filter_id = ui.make_persistent_id(format!("channel_upload_filter_{channel_id}"));
+    let mut upload_filter = ui
+        .data_mut(|d| d.get_temp::<String>(filter_id))
+        .unwrap_or_default();
+
+    let saved_speed = {
+        let s = crate::types::lock_state(state);
+        s.channel_speeds.get(channel_id).copied()
+    };
+
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             if ui
@@ -177,7 +187,99 @@ pub fn render_channel_view(
                     description: channel_description.to_string(),
                 });
             }
+
+            if ui
+                .button("⬇ Sync Latest")
+                .on_hover_text("Incrementally download the latest 5 uploads using yt-dlp archive")
+                .clicked()
+            {
+                action = Some(PendingAction::SyncChannel {
+                    channel_id: channel_id.to_string(),
+                    is_audio: false,
+                    limit: 5,
+                });
+            }
+
+            let speed_label = match saved_speed {
+                Some(sp) => format!("⚡ {sp:.2}x"),
+                None => "⚡ Speed: Default".to_string(),
+            };
+            egui::ComboBox::from_id_source(("channel_speed_cb", channel_id))
+                .selected_text(speed_label)
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(saved_speed.is_none(), "Default (Global)")
+                        .clicked()
+                    {
+                        action = Some(PendingAction::SetChannelSpeed {
+                            channel_id: channel_id.to_string(),
+                            speed: None,
+                        });
+                    }
+                    for &sp in crate::constants::PLAYBACK_SPEEDS {
+                        let is_sel = saved_speed.is_some_and(|s| (s - sp).abs() < 0.01);
+                        if ui.selectable_label(is_sel, format!("{sp:.2}x")).clicked() {
+                            action = Some(PendingAction::SetChannelSpeed {
+                                channel_id: channel_id.to_string(),
+                                speed: Some(sp),
+                            });
+                        }
+                    }
+                });
         });
+
+        // Channel Upload Filter + Play/Queue All Bar
+        if let Some(Ok(vids)) = videos {
+            if !vids.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("🔎 Filter uploads:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut upload_filter)
+                            .hint_text("Search channel videos...")
+                            .desired_width(200.0),
+                    );
+                    if !upload_filter.is_empty() && ui.small_button("✖").clicked() {
+                        upload_filter.clear();
+                    }
+                    ui.separator();
+                    if ui
+                        .button("▶ Play All")
+                        .on_hover_text("Queue all uploads on this channel and start playing")
+                        .clicked()
+                    {
+                        action = Some(PendingAction::PlayPlaylist {
+                            videos: vids.as_ref().clone(),
+                            is_audio: false,
+                            replace_queue: true,
+                        });
+                    }
+                    if ui
+                        .button("🎧 Play All (Audio)")
+                        .on_hover_text("Queue all uploads as audio-only tracks and start playing")
+                        .clicked()
+                    {
+                        action = Some(PendingAction::PlayPlaylist {
+                            videos: vids.as_ref().clone(),
+                            is_audio: true,
+                            replace_queue: true,
+                        });
+                    }
+                    if ui
+                        .button("+ Queue All")
+                        .on_hover_text("Append all uploads to the Up Next queue")
+                        .clicked()
+                    {
+                        action = Some(PendingAction::PlayPlaylist {
+                            videos: vids.as_ref().clone(),
+                            is_audio: false,
+                            replace_queue: false,
+                        });
+                    }
+                });
+            }
+        }
 
         let desc = channel_details
             .as_ref()
@@ -196,7 +298,10 @@ pub fn render_channel_view(
         }
     });
 
-    ui.data_mut(|d| d.insert_temp(unsub_confirm_id, confirm_unsub));
+    ui.data_mut(|d| {
+        d.insert_temp(unsub_confirm_id, confirm_unsub);
+        d.insert_temp(filter_id, upload_filter.clone());
+    });
 
     ui.add_space(10.0);
     ui.separator();
@@ -229,16 +334,29 @@ pub fn render_channel_view(
             }
         }
         Some(Ok(vids)) => {
-            if vids.is_empty() {
+            let q = upload_filter.trim().to_lowercase();
+            let filtered: Vec<&Video> = vids
+                .iter()
+                .filter(|v| {
+                    q.is_empty()
+                        || v.title.to_lowercase().contains(&q)
+                        || v.description.to_lowercase().contains(&q)
+                })
+                .collect();
+            if filtered.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
-                    ui.label("No uploads found on this channel.");
+                    ui.label(if vids.is_empty() {
+                        "No uploads found on this channel."
+                    } else {
+                        "No uploads match your search filter."
+                    });
                 });
             } else {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for video in vids.iter() {
+                        for video in filtered {
                             let mut card_action = PendingAction::None;
                             draw_video_card(
                                 state,

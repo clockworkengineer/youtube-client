@@ -754,6 +754,39 @@ pub fn render_details_view(
                         url: format!("https://www.youtube.com/watch?v={}", video.id),
                     });
                 }
+
+                {
+                    let cur_secs = if player_state.current_video_id.as_deref()
+                        == Some(video.id.as_str())
+                    {
+                        player_state.position_secs.floor() as u64
+                    } else {
+                        playback_progress
+                            .as_ref()
+                            .map(|p| p.position_secs.floor() as u64)
+                            .unwrap_or(0)
+                    };
+                    let share_url = if cur_secs > 0 {
+                        format!("https://youtu.be/{}?t={cur_secs}", video.id)
+                    } else {
+                        format!("https://youtu.be/{}", video.id)
+                    };
+                    let btn_label = if cur_secs > 0 {
+                        format!(
+                            "🔗 Copy @{}",
+                            youtube_client_lib::utils::format_time_mmss(cur_secs as f32)
+                        )
+                    } else {
+                        "🔗 Copy Link".to_string()
+                    };
+                    if ui
+                        .button(btn_label)
+                        .on_hover_text(format!("Copy {share_url}"))
+                        .clicked()
+                    {
+                        ui.output_mut(|o| o.copied_text = share_url);
+                    }
+                }
             });
 
             ui.add_space(8.0);

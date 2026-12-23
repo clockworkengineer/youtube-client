@@ -585,6 +585,252 @@ pub fn handle_library_action(
             );
             true
         }
+        PendingAction::SubscribeByUrl { input } => {
+            let trimmed = input.trim().to_string();
+            if youtube_client_lib::utils::is_valid_channel_id(&trimmed) {
+                spawn_subscribe(state.clone(), ctx.clone(), trimmed);
+            } else if let Some(cid) = youtube_client_lib::extract_channel_id_from_url(&trimmed) {
+                spawn_subscribe(state.clone(), ctx.clone(), cid);
+            } else {
+                // Resolve @handle or custom channel URL via yt-dlp without API quota
+                let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    trimmed
+                } else if trimmed.starts_with('@') {
+                    format!("https://www.youtube.com/{trimmed}")
+                } else {
+                    format!("https://www.youtube.com/@{trimmed}")
+                };
+                {
+                    let mut s = lock_state(state);
+                    s.set_toast(format!("Resolving channel '{url}'..."), false);
+                }
+                let state_clone = state.clone();
+                let ctx_clone = ctx.clone();
+                tokio::spawn(async move {
+                    let res = youtube_client_lib::ytdlp_metadata::YtDlpMetadataClient::run_json(&[
+                        "--playlist-items",
+                        "1",
+                        "--",
+                        &url,
+                    ])
+                    .await;
+                    match res {
+                        Ok(val) => {
+                            let cid = val
+                                .get("channel_id")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| val.get("uploader_id").and_then(|v| v.as_str()))
+                                .map(|s| s.to_string());
+                            if let Some(id) =
+                                cid.filter(|id| youtube_client_lib::utils::is_valid_channel_id(id))
+                            {
+                                spawn_subscribe(state_clone, ctx_clone, id);
+                            } else {
+                                let mut s = lock_state(&state_clone);
+                                s.set_toast(
+                                    "Could not extract a YouTube Channel ID from that URL/handle.",
+                                    true,
+                                );
+                                ctx_clone.request_repaint();
+                            }
+                        }
+                        Err(e) => {
+                            let mut s = lock_state(&state_clone);
+                            s.set_toast(format!("Channel lookup failed: {e}"), true);
+                            ctx_clone.request_repaint();
+                        }
+                    }
+                });
+            }
+            true
+        }
+        PendingAction::SyncChannel {
+            channel_id,
+            is_audio,
+            limit,
+        } => {
+            let cid = channel_id.clone();
+            let audio = *is_audio;
+            let lim = *limit;
+            let base_dir = {
+                let mut s = lock_state(state);
+                s.set_toast(format!("Syncing latest {lim} uploads for {cid}..."), false);
+                s.downloads_dir.clone()
+            };
+            let state_clone = state.clone();
+            let ctx_clone = ctx.clone();
+            tokio::spawn(async move {
+                let http = youtube_client_lib::utils::default_http_client();
+                let vids = match youtube_client_lib::fetch_channel_videos_via_rss(&http, &cid).await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let mut s = lock_state(&state_clone);
+                        s.set_toast(format!("Channel sync failed: {e}"), true);
+                        ctx_clone.request_repaint();
+                        return;
+                    }
+                };
+                let archive = base_dir.join(format!(
+                    "{}_sync_archive.txt",
+                    youtube_client_lib::utils::sanitize_identifier(&cid)
+                ));
+                let format = if audio {
+                    youtube_client_lib::download::DownloadFormat::Mp3
+                } else {
+                    youtube_client_lib::download::DownloadFormat::Mp4
+                };
+                let opts = youtube_client_lib::download::DownloadOptions::new(format)
+                    .with_archive_file(archive)
+                    .with_embed_metadata(true);
+                let mut synced = 0usize;
+                for v in vids.into_iter().take(lim) {
+                    let out = youtube_client_lib::utils::get_download_path(
+                        &base_dir,
+                        &v.channel_title,
+                        &v.title,
+                        &v.id,
+                        audio,
+                    );
+                    if let Some(p) = out.parent() {
+                        let _ = std::fs::create_dir_all(p);
+                    }
+                    if youtube_client_lib::download::download_video_with_options(
+                        &v.id,
+                        &out,
+                        &opts,
+                        |_| {},
+                    )
+                    .await
+                    .is_ok()
+                    {
+                        synced += 1;
+                    }
+                }
+                {
+                    let mut s = lock_state(&state_clone);
+                    s.set_toast(format!("Channel sync finished ({synced} checked)."), false);
+                }
+                crate::actions::spawn_refresh_library(state_clone, ctx_clone);
+            });
+            true
+        }
+        PendingAction::SetChannelSpeed { channel_id, speed } => {
+            let mut cfg = youtube_client_lib::load_config();
+            cfg.set_channel_speed(channel_id.clone(), *speed);
+            let _ = youtube_client_lib::save_config(&cfg);
+            let mut s = lock_state(state);
+            match speed {
+                Some(sp) => {
+                    s.channel_speeds.insert(channel_id.clone(), *sp);
+                    s.set_toast(format!("Saved channel playback speed: {sp:.2}x"), false);
+                }
+                None => {
+                    s.channel_speeds.remove(channel_id);
+                    s.set_toast("Reset channel playback speed to global default.", false);
+                }
+            }
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::UpdatePlaylist {
+            playlist_id,
+            title,
+            description,
+        } => {
+            let pid = playlist_id.clone();
+            let t = title.clone();
+            let d = description.clone();
+            crate::actions::spawn_client_action(
+                state.clone(),
+                ctx.clone(),
+                "update_playlist",
+                move |client| async move {
+                    client
+                        .update_playlist(&pid, &t, d.as_deref())
+                        .await
+                        .map_err(|e| format!("Failed to update playlist: {e}"))
+                },
+                |res, s, ctx| {
+                    match res {
+                        Ok(updated) => {
+                            if let Some(Ok(ref mut pls)) = s.playlists {
+                                if let Some(found) =
+                                    Arc::make_mut(pls).iter_mut().find(|p| p.id == updated.id)
+                                {
+                                    found.title = updated.title.clone();
+                                    found.description = updated.description.clone();
+                                }
+                            }
+                            if let View::Playlists {
+                                playlists: Some(Ok(pls)),
+                            } = &mut s.current_view
+                            {
+                                if let Some(found) =
+                                    Arc::make_mut(pls).iter_mut().find(|p| p.id == updated.id)
+                                {
+                                    found.title = updated.title.clone();
+                                    found.description = updated.description.clone();
+                                }
+                            }
+                            s.set_toast(format!("Renamed playlist to '{}'.", updated.title), false);
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
+                    ctx.request_repaint();
+                },
+            );
+            true
+        }
+        PendingAction::ExportPlaylistM3u8 { playlist_id, title } => {
+            let pid = playlist_id.clone();
+            let t = title.clone();
+            let downloads_dir = lock_state(state).downloads_dir.clone();
+            crate::actions::spawn_client_action(
+                state.clone(),
+                ctx.clone(),
+                "export_playlist_m3u8",
+                move |client| async move {
+                    let vids = client
+                        .list_playlist_videos(&pid, 200)
+                        .await
+                        .map_err(|e| format!("Failed to fetch playlist items: {e}"))?;
+                    let content = youtube_client_lib::export_playlist_to_m3u8(&t, &vids);
+                    let safe = youtube_client_lib::utils::sanitize_filename(&t);
+                    let out = downloads_dir.join(format!("{safe}.m3u8"));
+                    let _ = std::fs::create_dir_all(&downloads_dir);
+                    std::fs::write(&out, content)
+                        .map_err(|e| format!("Failed to write M3U8 file: {e}"))?;
+                    Ok((out, vids.len()))
+                },
+                |res, s, ctx| {
+                    match res {
+                        Ok((path, count)) => s.set_toast(
+                            format!("Exported {count} items to {}", path.display()),
+                            false,
+                        ),
+                        Err(e) => s.set_toast(e, true),
+                    }
+                    ctx.request_repaint();
+                },
+            );
+            true
+        }
+        PendingAction::ExportHistoryCsv => {
+            let mut s = lock_state(state);
+            let csv = youtube_client_lib::utils::export_watch_history_csv(&s.playback_positions);
+            let out = s.downloads_dir.join("youtube_watch_history.csv");
+            let _ = std::fs::create_dir_all(&s.downloads_dir);
+            match std::fs::write(&out, csv) {
+                Ok(()) => s.set_toast(
+                    format!("Exported watch history CSV to {}", out.display()),
+                    false,
+                ),
+                Err(e) => s.set_toast(format!("Failed to export watch history: {e}"), true),
+            }
+            ctx.request_repaint();
+            true
+        }
         _ => false,
     }
 }

@@ -304,7 +304,7 @@ pub fn handle_playback_action(
             let start = *start_secs;
 
             let cancel_token = tokio_util::sync::CancellationToken::new();
-            let log_file = {
+            let (log_file, chan_speed_opt) = {
                 let mut s = lock_state(state);
                 if let Some(old_token) = s.audio_cancel_token.take() {
                     old_token.cancel();
@@ -317,8 +317,24 @@ pub fn handle_playback_action(
                 s.player_state.buffering = true;
                 s.player_state.position_secs = 0.0;
                 s.player_state.duration_secs = 0.0;
-                s.log_file.clone()
+                let ch_speed = match &s.current_view {
+                    crate::types::View::ChannelVideos { channel_id, .. } => {
+                        s.channel_speeds.get(channel_id).copied()
+                    }
+                    crate::types::View::VideoDetails {
+                        details: Some(Ok(d)),
+                        ..
+                    } => s.channel_speeds.get(&d.channel_id).copied(),
+                    _ => None,
+                };
+                if let Some(sp) = ch_speed {
+                    s.player_state.playback_speed = sp;
+                }
+                (s.log_file.clone(), ch_speed)
             };
+            if let Some(sp) = chan_speed_opt {
+                let _ = audio_tx.send(PlayerCommand::SetSpeed(sp));
+            }
             ctx.request_repaint();
 
             tokio::spawn(async move {
@@ -754,6 +770,44 @@ pub fn handle_playback_action(
             let mut s = lock_state(state);
             s.player_state.ab_loop = None;
             s.set_toast("A–B loop cleared.", false);
+            true
+        }
+        PendingAction::PlayOfflineLibrary { items, shuffle } => {
+            if items.is_empty() {
+                return true;
+            }
+            let first = {
+                let mut s = lock_state(state);
+                s.queue.clear();
+                for it in items {
+                    s.queue.push_back(youtube_client_lib::QueueItem {
+                        video_id: it.video_id.clone().unwrap_or_else(|| it.file_name.clone()),
+                        title: it.file_name.clone(),
+                        channel_title: "Offline Library".to_string(),
+                        thumbnail_url: String::new(),
+                        is_audio: it.is_audio,
+                        local_path: Some(it.path.clone()),
+                    });
+                }
+                if *shuffle {
+                    s.queue.shuffle();
+                }
+                let total = s.queue.len();
+                s.show_queue_drawer = true;
+                s.set_toast(
+                    format!(
+                        "{} {total} offline file(s).",
+                        if *shuffle { "Shuffling" } else { "Playing" }
+                    ),
+                    false,
+                );
+                let next = s.queue.pop_next();
+                s.save_queue();
+                next
+            };
+            if let Some(item) = first {
+                play_queue_item(item, state, audio_tx, ctx);
+            }
             true
         }
         _ => false,

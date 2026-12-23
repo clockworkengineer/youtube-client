@@ -16,10 +16,16 @@ pub fn render_history_view(
     view_state: &mut HistoryViewState,
 ) -> Option<PendingAction> {
     let mut action = None;
-    let (playback_positions, downloads) = {
+    let (playback_positions, watched_video_ids, downloads) = {
         let s = lock_state(state);
-        (s.playback_positions.clone(), s.downloads.clone())
+        (
+            s.playback_positions.clone(),
+            s.watched_video_ids.clone(),
+            s.downloads.clone(),
+        )
     };
+    let analytics =
+        youtube_client_lib::utils::compute_watch_analytics(&playback_positions, &watched_video_ids);
 
     let mut entries: Vec<(String, youtube_client_lib::utils::PlaybackProgress)> =
         playback_positions.into_iter().collect();
@@ -43,6 +49,13 @@ pub fn render_history_view(
         ui.add_space(16.0);
 
         if !entries.is_empty() {
+            if ui
+                .button("📤 Export CSV")
+                .on_hover_text("Export watch progress history to youtube_watch_history.csv")
+                .clicked()
+            {
+                action = Some(PendingAction::ExportHistoryCsv);
+            }
             if view_state.clear_confirm {
                 ui.label(
                     egui::RichText::new("Clear all history?")
@@ -73,6 +86,39 @@ pub fn render_history_view(
     });
 
     ui.add_space(8.0);
+
+    // Watch-Time Insights Dashboard
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let total_mins = (analytics.total_watched_secs / 60.0).floor() as u64;
+            let hours = total_mins / 60;
+            let mins = total_mins % 60;
+            ui.label(
+                egui::RichText::new(format!("📊 Tracked Time: {hours}h {mins}m"))
+                    .strong()
+                    .color(egui::Color32::from_rgb(130, 210, 255)),
+            );
+            ui.separator();
+            ui.label(format!("▶ In Progress: {}", analytics.in_progress_count));
+            ui.separator();
+            ui.label(format!("✔ Completed: {}", analytics.completed_count));
+            if !analytics.top_channels.is_empty() {
+                ui.separator();
+                let top_str = analytics
+                    .top_channels
+                    .iter()
+                    .map(|(ch, cnt)| format!("{ch} ({cnt})"))
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                ui.label(
+                    egui::RichText::new(format!("🏆 Top Channels: {top_str}"))
+                        .color(egui::Color32::LIGHT_GRAY),
+                );
+            }
+        });
+    });
+
+    ui.add_space(6.0);
 
     // Search bar
     ui.horizontal(|ui| {
@@ -252,6 +298,30 @@ pub fn render_history_view(
 
                         // Right column: Actions
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Open Details
+                            if ui
+                                .button("📄 Details")
+                                .on_hover_text(
+                                    "Open video details, chapters, transcript & comments",
+                                )
+                                .clicked()
+                            {
+                                let vid_obj = youtube_client_lib::Video::new(
+                                    video_id.clone(),
+                                    progress
+                                        .title
+                                        .clone()
+                                        .unwrap_or_else(|| format!("YouTube Video ({video_id})")),
+                                    "",
+                                    "",
+                                    progress.thumbnail_url.clone().unwrap_or_else(|| {
+                                        format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+                                    }),
+                                    progress.channel_title.clone().unwrap_or_default(),
+                                );
+                                action = Some(PendingAction::LoadVideoDetails { video: vid_obj });
+                            }
+
                             // Remove single item
                             if ui
                                 .button("🗑 Remove")

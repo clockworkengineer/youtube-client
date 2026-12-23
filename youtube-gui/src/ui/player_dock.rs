@@ -12,6 +12,7 @@ use crate::types::PendingAction;
 /// Narrow read-only snapshot needed to render the bottom playback dock (ISP).
 pub struct PlayerDockParams<'a> {
     pub title: &'a str,
+    pub video_id: Option<&'a str>,
     pub playing: bool,
     pub buffering: bool,
     pub is_external_mpv: bool,
@@ -24,6 +25,7 @@ pub struct PlayerDockParams<'a> {
     pub show_queue_drawer: bool,
     pub sleep_remaining_secs: Option<u64>,
     pub ab_loop: Option<(f32, f32)>,
+    pub sponsor_segments: &'a [youtube_client_lib::SkipSegment],
 }
 
 /// Render the bottom playback transport dock using an injected [`PlaybackController`].
@@ -228,8 +230,58 @@ pub fn render_player_dock(
                     let mut seek_pos = params.pos.clamp(0.0, params.dur);
                     let slider = ui
                         .add(egui::Slider::new(&mut seek_pos, 0.0..=params.dur).show_value(false));
+                    // Paint color-coded SponsorBlock segment overlays onto the seekbar track
+                    if !params.sponsor_segments.is_empty() {
+                        let rect = slider.rect;
+                        let y_center = rect.center().y;
+                        let band_h = 4.0;
+                        let painter = ui.painter();
+                        for seg in params.sponsor_segments {
+                            let f0 = ((seg.start_secs as f32) / params.dur).clamp(0.0, 1.0);
+                            let f1 = ((seg.end_secs as f32) / params.dur).clamp(0.0, 1.0);
+                            if f1 > f0 {
+                                let x0 = egui::lerp(rect.left()..=rect.right(), f0);
+                                let x1 = egui::lerp(rect.left()..=rect.right(), f1);
+                                let seg_color = match seg.category {
+                                    youtube_client_lib::SegmentCategory::Sponsor => {
+                                        egui::Color32::from_rgb(0, 210, 90)
+                                    }
+                                    youtube_client_lib::SegmentCategory::Selfpromo => {
+                                        egui::Color32::from_rgb(240, 200, 30)
+                                    }
+                                    youtube_client_lib::SegmentCategory::Interaction => {
+                                        egui::Color32::from_rgb(200, 80, 230)
+                                    }
+                                    youtube_client_lib::SegmentCategory::MusicOfftopic => {
+                                        egui::Color32::from_rgb(255, 145, 40)
+                                    }
+                                    _ => egui::Color32::from_rgb(60, 180, 255),
+                                };
+                                let seg_rect = egui::Rect::from_min_max(
+                                    egui::pos2(x0, y_center - band_h * 0.5),
+                                    egui::pos2(x1.max(x0 + 2.0), y_center + band_h * 0.5),
+                                );
+                                painter.rect_filled(seg_rect, 1.5, seg_color);
+                            }
+                        }
+                    }
                     if slider.drag_released() || (slider.changed() && !slider.dragged()) {
                         controller.seek_absolute(seek_pos as f64);
+                    }
+                }
+
+                if let Some(vid) = params.video_id {
+                    let secs = params.pos.floor() as u64;
+                    if ui
+                        .small_button("🔗")
+                        .on_hover_text(format!(
+                            "Copy timestamped link: https://youtu.be/{vid}?t={secs}"
+                        ))
+                        .clicked()
+                    {
+                        ui.output_mut(|o| {
+                            o.copied_text = format!("https://youtu.be/{vid}?t={secs}");
+                        });
                     }
                 }
 

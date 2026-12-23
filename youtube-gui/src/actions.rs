@@ -384,6 +384,8 @@ pub fn spawn_download(
                 progress: "Queued...".to_string(),
             },
         );
+        s.download_metadata
+            .insert(video_id.clone(), (video_title.clone(), is_audio));
         let kind = if is_audio {
             "audio (MP3)"
         } else {

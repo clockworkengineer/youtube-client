@@ -627,7 +627,7 @@ fn extract_attr_value(line: &str, attr: &str) -> Option<String> {
     None
 }
 
-fn extract_channel_id_from_url(url: &str) -> Option<String> {
+pub fn extract_channel_id_from_url(url: &str) -> Option<String> {
     if let Some(pos) = url.find("channel_id=") {
         let id_part = &url[pos + 11..];
         let end = id_part.find('&').unwrap_or(id_part.len());
@@ -673,6 +673,52 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     }
     fields.push(current.trim().to_string());
     fields
+}
+
+/// Export a playlist of [`crate::models::Video`] items to standard `#EXTM3U` format (VLC / MPV compatible).
+pub fn export_playlist_to_m3u8(title: &str, videos: &[crate::models::Video]) -> String {
+    let mut out = String::from("#EXTM3U\n");
+    let clean_title = title.replace(['\r', '\n'], " ");
+    out.push_str(&format!("#PLAYLIST:{clean_title}\n"));
+    for v in videos {
+        let label = if v.channel_title.trim().is_empty() {
+            v.title.replace(['\r', '\n'], " ")
+        } else {
+            format!(
+                "{} - {}",
+                v.channel_title.replace(['\r', '\n'], " "),
+                v.title.replace(['\r', '\n'], " ")
+            )
+        };
+        out.push_str(&format!("#EXTINF:-1,{label}\n"));
+        out.push_str(&format!("https://www.youtube.com/watch?v={}\n", v.id));
+    }
+    out
+}
+
+/// Extract deduplicated YouTube video IDs from pasted multi-line / comma / space-separated URLs or bare 11-char IDs.
+pub fn extract_batch_video_ids(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in raw.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let vid_opt = crate::utils::extract_video_id_from_url(trimmed).or_else(|| {
+            if trimmed.len() == 11 && crate::utils::is_valid_video_id(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        });
+        if let Some(vid) = vid_opt {
+            if seen.insert(vid.clone()) {
+                out.push(vid);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -758,5 +804,22 @@ mod tests {
         assert_eq!(ft_subs.len(), 1);
         assert_eq!(ft_subs[0].channel_id, "UC_freetube1");
         assert_eq!(ft_subs[0].channel_title, "FreeTube Chan");
+    }
+
+    #[test]
+    fn test_export_playlist_to_m3u8_and_batch_url_extraction() {
+        let videos = vec![
+            crate::models::Video::new("dQw4w9WgXcQ", "Song A", "", "", "", "Artist 1"),
+            crate::models::Video::new("abc123XYZ89", "Talk B", "", "", "", "Channel 2"),
+        ];
+        let m3u = export_playlist_to_m3u8("My Mix", &videos);
+        assert!(m3u.starts_with("#EXTM3U"));
+        assert!(m3u.contains("#PLAYLIST:My Mix"));
+        assert!(m3u.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(m3u.contains("#EXTINF:-1,Artist 1 - Song A"));
+
+        let raw = "https://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://youtu.be/abc123XYZ89?t=30, dQw4w9WgXcQ\ninvalid_token";
+        let ids = extract_batch_video_ids(raw);
+        assert_eq!(ids, vec!["dQw4w9WgXcQ", "abc123XYZ89"]);
     }
 }

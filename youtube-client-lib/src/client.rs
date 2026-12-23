@@ -1142,7 +1142,7 @@ impl YoutubeClient {
             let mut req = self
                 .hub
                 .comment_threads()
-                .list(&vec!["snippet".to_string()])
+                .list(&vec!["snippet".to_string(), "replies".to_string()])
                 .video_id(video_id)
                 .max_results(limit)
                 .clear_scopes()
@@ -1161,6 +1161,36 @@ impl YoutubeClient {
         let mut comments = Vec::new();
         if let Some(items) = comment_res.items {
             for item in items {
+                let thread_id = item.id.unwrap_or_default();
+                let reply_count = item
+                    .snippet
+                    .as_ref()
+                    .and_then(|s| s.total_reply_count)
+                    .unwrap_or(0);
+                let parsed_replies: Vec<Comment> = item
+                    .replies
+                    .and_then(|r| r.comments)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|rc| {
+                        let rid = rc.id.unwrap_or_default();
+                        let rs = rc.snippet?;
+                        Some(Comment {
+                            id: rid,
+                            author_name: rs.author_display_name.unwrap_or_default(),
+                            author_thumbnail: rs.author_profile_image_url.unwrap_or_default(),
+                            text_display: rs.text_display.unwrap_or_default(),
+                            published_at: rs
+                                .published_at
+                                .map(|d| d.to_string())
+                                .unwrap_or_default(),
+                            like_count: rs.like_count.unwrap_or(0),
+                            reply_count: 0,
+                            replies: Vec::new(),
+                        })
+                    })
+                    .collect();
+
                 if let Some(snippet) = item
                     .snippet
                     .and_then(|s| s.top_level_comment)
@@ -1173,11 +1203,14 @@ impl YoutubeClient {
                     let like_count = snippet.like_count.unwrap_or(0);
 
                     comments.push(Comment {
+                        id: thread_id,
                         author_name,
                         author_thumbnail,
                         text_display,
                         published_at: published_at.to_string(),
                         like_count,
+                        reply_count,
+                        replies: parsed_replies,
                     });
                 }
             }
@@ -1238,6 +1271,7 @@ impl YoutubeClient {
             .unwrap_or_default();
 
         Ok(Comment {
+            id: created_thread.id.unwrap_or_default(),
             author_name: snippet
                 .author_display_name
                 .unwrap_or_else(|| "You".to_string()),
@@ -1248,6 +1282,7 @@ impl YoutubeClient {
                 .map(|dt| dt.to_string())
                 .unwrap_or_else(|| "Just now".to_string()),
             like_count: 0,
+            ..Default::default()
         })
     }
 

@@ -20,8 +20,9 @@ pub async fn get_client_async(state: &Arc<Mutex<AppState>>) -> Result<YoutubeBac
 
     let cfg = youtube_client_lib::load_config();
     if cfg.local_mode.unwrap_or(false) {
-        let backend =
-            YoutubeBackend::local(youtube_client_lib::LocalPrivacyBackend::load_default());
+        let active_profile = lock_state(state).active_profile.clone();
+        let store = youtube_client_lib::LocalProfileStore::load_profile(&active_profile);
+        let backend = YoutubeBackend::local(youtube_client_lib::LocalPrivacyBackend::new(store));
         let mut s = lock_state(state);
         s.cached_backend = Some(backend.clone());
         return Ok(backend);
@@ -223,6 +224,7 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
             Ok(all_videos)
         },
         |res, s, ctx| {
+            s.last_feed_refresh = Some(std::time::Instant::now());
             match res {
                 Ok(mut vids) => {
                     vids.retain(|v| !s.cleared_video_ids.contains(&v.id));
@@ -741,6 +743,33 @@ pub fn spawn_fetch_comments(state: Arc<Mutex<AppState>>, ctx: egui::Context, vid
         });
     }
 
+    // Also fetch related videos via configured Invidious failover pool if not in Distraction-Free Mode
+    if !config.distraction_free_mode.unwrap_or(false) {
+        let mut mirrors = Vec::new();
+        if let Some(ref primary) = config.invidious_instance {
+            if !primary.trim().is_empty() {
+                mirrors.push(primary.clone());
+            }
+        }
+        if let Some(ref extras) = config.invidious_instances {
+            mirrors.extend(extras.iter().cloned());
+        }
+        if !mirrors.is_empty() {
+            let rel_state = state.clone();
+            let rel_ctx = ctx.clone();
+            let rel_vid = vid_id.clone();
+            tokio::spawn(async move {
+                let http = youtube_client_lib::utils::default_http_client();
+                let pool = youtube_client_lib::InvidiousPool::new(http, mirrors);
+                if let Some(vids) = pool.fetch_related_videos(&rel_vid, 8).await {
+                    let mut s = lock_state(&rel_state);
+                    s.related_videos.insert(rel_vid, vids);
+                    rel_ctx.request_repaint();
+                }
+            });
+        }
+    }
+
     spawn_client_action(
         state,
         ctx,
@@ -1222,5 +1251,94 @@ pub fn fetch_thumbnail(
                 t.loading = false;
             }
         }
+    });
+}
+
+pub fn spawn_fetch_transcript(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    video_id: String,
+    lang: String,
+) {
+    tokio::spawn(async move {
+        let res = youtube_client_lib::fetch_transcript_via_ytdlp(&video_id, &lang)
+            .await
+            .map_err(|e| e.to_string());
+        let mut s = lock_state(&state);
+        match &res {
+            Ok(cues) => s.set_toast(format!("Loaded transcript ({} cues)", cues.len()), false),
+            Err(e) => s.set_toast(format!("Transcript unavailable: {e}"), true),
+        }
+        s.transcripts.insert(video_id, res);
+        ctx.request_repaint();
+    });
+}
+
+pub fn spawn_download_clip(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    video: Video,
+    start: String,
+    end: String,
+    is_audio: bool,
+) {
+    let section = format!("*{}-{}", start.trim(), end.trim());
+    let video_id = video.id.clone();
+    let video_title = video.title.clone();
+    let (downloads_base, log_file) = {
+        let mut s = lock_state(&state);
+        s.set_toast(format!("Downloading clip ({start}–{end})..."), false);
+        (s.downloads_dir.clone(), s.log_file.clone())
+    };
+    tokio::spawn(async move {
+        let ext = if is_audio { "mp3" } else { "mp4" };
+        let safe_title = youtube_client_lib::utils::sanitize_filename(&video_title);
+        let safe_range = format!("{start}_{end}").replace(':', "-");
+        let clip_dir = downloads_base.join("Clips");
+        let _ = std::fs::create_dir_all(&clip_dir);
+        let out_path = clip_dir.join(format!("{safe_title}_{safe_range}_[{video_id}].{ext}"));
+
+        let format = if is_audio {
+            youtube_client_lib::download::DownloadFormat::Mp3
+        } else {
+            youtube_client_lib::download::DownloadFormat::Mp4
+        };
+        let config = youtube_client_lib::load_config();
+        let mut opts = youtube_client_lib::download::DownloadOptions::new(format)
+            .with_log_file(log_file)
+            .with_sections(section)
+            .with_embed_metadata(config.embed_metadata.unwrap_or(true));
+        if let Some(ref rate) = config.download_rate_limit {
+            opts = opts.with_rate_limit(rate);
+        }
+        if let Some(ref proxy) = config.proxy_url {
+            opts = opts.with_proxy(proxy);
+        }
+
+        let res = youtube_client_lib::download::download_video_with_options(
+            &video_id,
+            &out_path,
+            &opts,
+            |_| {},
+        )
+        .await;
+        let mut s = lock_state(&state);
+        match res {
+            Ok(()) => {
+                s.set_toast(
+                    format!(
+                        "Saved clip to {}",
+                        out_path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    false,
+                );
+                drop(s);
+                spawn_refresh_library(state.clone(), ctx.clone());
+            }
+            Err(e) => {
+                s.set_toast(format!("Clip download failed: {e}"), true);
+            }
+        }
+        ctx.request_repaint();
     });
 }

@@ -723,6 +723,27 @@ pub fn render_details_view(
 
                 if ui
                     .button(
+                        egui::RichText::new("🪟 PiP")
+                            .color(egui::Color32::from_rgb(200, 170, 255))
+                            .strong(),
+                    )
+                    .on_hover_text(
+                        "Open in floating borderless Picture-in-Picture window (MPV --ontop)",
+                    )
+                    .clicked()
+                {
+                    let start = playback_progress
+                        .as_ref()
+                        .filter(|p| p.position_secs > 5.0)
+                        .map(|p| p.position_secs);
+                    action = Some(PendingAction::StreamVideoPip {
+                        video_id: video.id.clone(),
+                        start_secs: start,
+                    });
+                }
+
+                if ui
+                    .button(
                         egui::RichText::new("🌐 Watch in Browser")
                             .color(egui::Color32::from_rgb(100, 180, 255))
                             .strong(),
@@ -931,6 +952,176 @@ pub fn render_details_view(
     );
     ui.data_mut(|d| d.insert_temp(bm_input_id, bm_note));
 
+    // Interactive Searchable Transcript
+    let transcript_state = {
+        let s_lock = lock_state(state);
+        s_lock.transcripts.get(&video.id).cloned()
+    };
+    let tr_query_id = ui.make_persistent_id(("transcript_search_q", &video.id));
+    let mut tr_query = ui
+        .data_mut(|d| d.get_temp::<String>(tr_query_id))
+        .unwrap_or_default();
+    ui.add_space(6.0);
+    let tr_title = match &transcript_state {
+        Some(Ok(cues)) => format!("📜 Interactive Transcript ({} cues)", cues.len()),
+        _ => "📜 Interactive Transcript".to_string(),
+    };
+    ui.collapsing(tr_title, |ui| match &transcript_state {
+        None => {
+            if ui
+                .button("📥 Load Transcript (English)")
+                .on_hover_text("Fetch YouTube captions via yt-dlp without using API quota")
+                .clicked()
+            {
+                action = Some(PendingAction::FetchTranscript {
+                    video_id: video.id.clone(),
+                    lang: "en".to_string(),
+                });
+            }
+        }
+        Some(Err(err)) => {
+            ui.colored_label(egui::Color32::from_rgb(255, 130, 130), err);
+            if ui.small_button("🔄 Retry Transcript").clicked() {
+                action = Some(PendingAction::FetchTranscript {
+                    video_id: video.id.clone(),
+                    lang: "en".to_string(),
+                });
+            }
+        }
+        Some(Ok(cues)) => {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut tr_query)
+                        .hint_text("Search transcript text...")
+                        .desired_width(220.0),
+                );
+                if ui.small_button("📋 Copy Text").clicked() {
+                    let text = youtube_client_lib::format_transcript_text(cues);
+                    ui.output_mut(|o| o.copied_text = text);
+                }
+                if ui.small_button("📄 Copy SRT").clicked() {
+                    let srt = youtube_client_lib::format_transcript_srt(cues);
+                    ui.output_mut(|o| o.copied_text = srt);
+                }
+            });
+            ui.add_space(4.0);
+            let matches = youtube_client_lib::search_cues(cues, &tr_query);
+            egui::ScrollArea::vertical()
+                .id_source(("transcript_scroll", &video.id))
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    for cue in matches.iter().take(200) {
+                        ui.horizontal_wrapped(|ui| {
+                            let ts =
+                                youtube_client_lib::utils::format_time_mmss(cue.start_secs as f32);
+                            if ui
+                                .small_button(format!("⏱ {ts}"))
+                                .on_hover_text("Jump to this transcript cue")
+                                .clicked()
+                            {
+                                if let Some(a) = jump_to_timestamp(
+                                    &video.id,
+                                    cue.start_secs,
+                                    player_state,
+                                    audio_tx,
+                                ) {
+                                    action = Some(a);
+                                }
+                            }
+                            ui.label(&cue.text);
+                        });
+                    }
+                });
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(tr_query_id, tr_query));
+
+    // 2-Click Clip Downloader (--download-sections)
+    let clip_start_id = ui.make_persistent_id(("clip_start", &video.id));
+    let clip_end_id = ui.make_persistent_id(("clip_end", &video.id));
+    let mut clip_start = ui
+        .data_mut(|d| d.get_temp::<String>(clip_start_id))
+        .unwrap_or_else(|| "00:00".to_string());
+    let mut clip_end = ui
+        .data_mut(|d| d.get_temp::<String>(clip_end_id))
+        .unwrap_or_else(|| "00:30".to_string());
+    ui.add_space(6.0);
+    ui.collapsing("✂ Download Clip (Time Range)", |ui| {
+        let cur_pos = if player_state.current_video_id.as_deref() == Some(video.id.as_str()) {
+            player_state.position_secs
+        } else {
+            playback_progress
+                .as_ref()
+                .map(|p| p.position_secs)
+                .unwrap_or(0.0)
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Start:");
+            ui.add(egui::TextEdit::singleline(&mut clip_start).desired_width(68.0));
+            if ui
+                .small_button("⏱ Now")
+                .on_hover_text("Set clip start to current playback time")
+                .clicked()
+            {
+                clip_start = youtube_client_lib::utils::format_time_mmss(cur_pos);
+            }
+            ui.label("End:");
+            ui.add(egui::TextEdit::singleline(&mut clip_end).desired_width(68.0));
+            if ui
+                .small_button("⏱ Now")
+                .on_hover_text("Set clip end to current playback time")
+                .clicked()
+            {
+                clip_end = youtube_client_lib::utils::format_time_mmss(cur_pos);
+            }
+            if ui.small_button("✂ Clip MP4").clicked() {
+                action = Some(PendingAction::DownloadClip {
+                    video: video.clone(),
+                    start: clip_start.clone(),
+                    end: clip_end.clone(),
+                    is_audio: false,
+                });
+            }
+            if ui.small_button("✂ Clip MP3").clicked() {
+                action = Some(PendingAction::DownloadClip {
+                    video: video.clone(),
+                    start: clip_start.clone(),
+                    end: clip_end.clone(),
+                    is_audio: true,
+                });
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(clip_start_id, clip_start));
+    ui.data_mut(|d| d.insert_temp(clip_end_id, clip_end));
+
+    // Related Videos Strip (hidden in Distraction-Free Mode)
+    if !distraction_free {
+        let related = {
+            let s_lock = lock_state(state);
+            s_lock
+                .related_videos
+                .get(&video.id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        if !related.is_empty() {
+            ui.add_space(6.0);
+            ui.collapsing(format!("🎬 Related Videos ({})", related.len()), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for rv in &related {
+                        if ui
+                            .button(format!("▶ {} — {}", rv.title, rv.channel_title))
+                            .clicked()
+                        {
+                            action = Some(PendingAction::LoadVideoDetails { video: rv.clone() });
+                        }
+                    }
+                });
+            });
+        }
+    }
+
     if !full_desc.is_empty() || !tags.is_empty() {
         ui.add_space(10.0);
         ui.collapsing("📝 Video Description & Tags", |ui| {
@@ -1098,6 +1289,69 @@ pub fn render_details_view(
                                                         ) {
                                                             action = Some(a);
                                                         }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        if !comment.replies.is_empty() || comment.reply_count > 0 {
+                                            ui.add_space(4.0);
+                                            let label = format!(
+                                                "💬 {} {}",
+                                                comment
+                                                    .reply_count
+                                                    .max(comment.replies.len() as u32),
+                                                if comment.reply_count == 1 {
+                                                    "reply"
+                                                } else {
+                                                    "replies"
+                                                }
+                                            );
+                                            ui.collapsing(label, |ui| {
+                                                if comment.replies.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Replies are available on YouTube.",
+                                                        )
+                                                        .size(11.0)
+                                                        .color(egui::Color32::GRAY),
+                                                    );
+                                                } else {
+                                                    for rep in &comment.replies {
+                                                        ui.horizontal(|ui| {
+                                                            ui.add_space(12.0);
+                                                            ui.vertical(|ui| {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(
+                                                                        egui::RichText::new(
+                                                                            &rep.author_name,
+                                                                        )
+                                                                        .strong()
+                                                                        .size(11.5),
+                                                                    );
+                                                                    if rep.like_count > 0 {
+                                                                        ui.label(
+                                                                            egui::RichText::new(
+                                                                                format!(
+                                                                                    "👍 {}",
+                                                                                    rep.like_count
+                                                                                ),
+                                                                            )
+                                                                            .size(10.5)
+                                                                            .color(
+                                                                                egui::Color32::GRAY,
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                });
+                                                                ui.label(
+                                                                    egui::RichText::new(
+                                                                        &rep.text_display,
+                                                                    )
+                                                                    .size(11.5),
+                                                                );
+                                                            });
+                                                        });
+                                                        ui.add_space(3.0);
                                                     }
                                                 }
                                             });

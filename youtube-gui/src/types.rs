@@ -63,6 +63,7 @@ pub struct PlayerState {
     pub duration_secs: f32,
     pub is_external_mpv: bool,
     pub mpv_pipe_path: Option<String>,
+    pub ab_loop: Option<(f32, f32)>,
 }
 
 impl Default for PlayerState {
@@ -78,6 +79,7 @@ impl Default for PlayerState {
             duration_secs: 0.0,
             is_external_mpv: false,
             mpv_pipe_path: None,
+            ab_loop: None,
         }
     }
 }
@@ -128,6 +130,8 @@ pub struct AppState {
     pub toast: Option<(String, std::time::Instant, bool)>,
     pub sponsor_segments: HashMap<String, Vec<SkipSegment>>,
     pub dearrow_titles: HashMap<String, String>,
+    pub transcripts: HashMap<String, Result<Vec<youtube_client_lib::TranscriptCue>, String>>,
+    pub related_videos: HashMap<String, Vec<Video>>,
     pub recent_searches: VecDeque<String>,
     pub last_dismissed_video: Option<String>,
     pub audio_cancel_token: Option<tokio_util::sync::CancellationToken>,
@@ -139,6 +143,8 @@ pub struct AppState {
     pub show_queue_drawer: bool,
     pub pending_auto_action: Option<PendingAction>,
     pub active_theme: String,
+    pub active_profile: String,
+    pub last_feed_refresh: Option<std::time::Instant>,
     pub distraction_free_mode: bool,
     pub dep_health: youtube_client_lib::utils::DependencyHealth,
 }
@@ -294,6 +300,8 @@ pub struct SettingsUpdate {
     pub sponsorblock_categories: Vec<String>,
     pub local_mode: bool,
     pub invidious_instance: Option<String>,
+    pub invidious_instances: Vec<String>,
+    pub download_rate_limit: Option<String>,
     pub hide_shorts: bool,
     pub dearrow_enabled: bool,
     pub distraction_free_mode: bool,
@@ -309,7 +317,9 @@ impl SettingsUpdate {
     /// Apply all updated fields onto `config`, returning `true` if backend mode or Invidious URL changed.
     pub fn apply_to_config(&self, config: &mut youtube_client_lib::Config) -> bool {
         let mode_changed = config.local_mode.unwrap_or(false) != self.local_mode
-            || config.invidious_instance != self.invidious_instance;
+            || config.invidious_instance != self.invidious_instance
+            || config.invidious_instances.as_deref().unwrap_or(&[])
+                != self.invidious_instances.as_slice();
         config.player_path = self.player_path.clone();
         config.downloads_dir = self.downloads_dir.clone();
         config.cookies_file = self.cookies_file.clone();
@@ -320,6 +330,12 @@ impl SettingsUpdate {
         config.sponsorblock_categories = Some(self.sponsorblock_categories.clone());
         config.local_mode = Some(self.local_mode);
         config.invidious_instance = self.invidious_instance.clone();
+        config.invidious_instances = if self.invidious_instances.is_empty() {
+            None
+        } else {
+            Some(self.invidious_instances.clone())
+        };
+        config.download_rate_limit = self.download_rate_limit.clone();
         config.hide_shorts = Some(self.hide_shorts);
         config.dearrow_enabled = Some(self.dearrow_enabled);
         config.distraction_free_mode = Some(self.distraction_free_mode);
@@ -392,6 +408,37 @@ pub enum PendingAction {
         video_id: String,
         start_secs: Option<f32>,
     },
+    StreamVideoPip {
+        video_id: String,
+        start_secs: Option<f32>,
+    },
+    FetchTranscript {
+        video_id: String,
+        lang: String,
+    },
+    DownloadClip {
+        video: Video,
+        start: String,
+        end: String,
+        is_audio: bool,
+    },
+    SwitchProfile {
+        name: String,
+    },
+    CreateProfile {
+        name: String,
+    },
+    DeleteProfile {
+        name: String,
+    },
+    ExportWorkspaceBackup {
+        path: PathBuf,
+    },
+    RestoreWorkspaceBackup {
+        path: PathBuf,
+    },
+    ToggleAbLoop,
+    ClearAbLoop,
     StreamAudioDirect {
         video_id: String,
         title: String,

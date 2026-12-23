@@ -98,6 +98,11 @@ impl InvidiousClient {
             .take(max_results as usize)
             .filter_map(|c| {
                 Some(Comment {
+                    id: c
+                        .get("commentId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
                     author_name: c
                         .get("author")
                         .and_then(|v| v.as_str())
@@ -111,6 +116,12 @@ impl InvidiousClient {
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string(),
+                    reply_count: c
+                        .get("replies")
+                        .and_then(|r| r.get("replyCount"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32,
+                    replies: Vec::new(),
                 })
             })
             .collect();

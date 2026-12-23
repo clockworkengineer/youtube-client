@@ -147,6 +147,8 @@ impl YoutubeGuiApp {
             toast: None,
             sponsor_segments: HashMap::new(),
             dearrow_titles: HashMap::new(),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
             recent_searches: VecDeque::new(),
             last_dismissed_video: None,
             audio_cancel_token: None,
@@ -158,6 +160,11 @@ impl YoutubeGuiApp {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: initial_theme.clone(),
+            active_profile: config
+                .active_profile
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            last_feed_refresh: None,
             distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
             dep_health,
         }));
@@ -344,6 +351,24 @@ impl eframe::App for YoutubeGuiApp {
             dispatch_pending_action(auto_act, &self.state, &self.audio_tx, ctx);
         }
 
+        // Background RSS feed auto-refresh every 30 minutes
+        let should_auto_refresh_feed = {
+            let mut s = lock_state(&self.state);
+            let has_subs = matches!(&s.subscriptions, Some(Ok(subs)) if !subs.is_empty());
+            let is_due = s
+                .last_feed_refresh
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(30 * 60));
+            if has_subs && is_due && !matches!(s.current_view, View::Login) {
+                s.last_feed_refresh = Some(std::time::Instant::now());
+                true
+            } else {
+                false
+            }
+        };
+        if should_auto_refresh_feed {
+            spawn_fetch_new_videos(self.state.clone(), ctx.clone());
+        }
+
         let (
             current_view,
             has_history,
@@ -355,12 +380,22 @@ impl eframe::App for YoutubeGuiApp {
             player_dur,
             player_speed,
             is_external_mpv,
+            player_ab_loop,
             queue_len,
             has_prev_queue,
             repeat_mode,
             show_queue_drawer,
+            unwatched_new_count,
+            active_profile,
         ) = {
             let s = lock_state(&self.state);
+            let unwatched = match &s.new_videos {
+                Some(Ok(vids)) => vids
+                    .iter()
+                    .filter(|v| !s.watched_video_ids.contains(&v.id))
+                    .count(),
+                _ => 0,
+            };
             (
                 s.current_view.clone(),
                 !s.view_history.is_empty(),
@@ -372,10 +407,13 @@ impl eframe::App for YoutubeGuiApp {
                 s.player_state.duration_secs,
                 s.player_state.playback_speed,
                 s.player_state.is_external_mpv,
+                s.player_state.ab_loop,
                 s.queue.len(),
                 s.queue.has_previous(),
                 s.queue.repeat_mode(),
                 s.show_queue_drawer,
+                unwatched,
+                s.active_profile.clone(),
             )
         };
         let mut action = PendingAction::None;
@@ -543,6 +581,7 @@ impl eframe::App for YoutubeGuiApp {
                 repeat_mode,
                 show_queue_drawer,
                 sleep_remaining_secs,
+                ab_loop: player_ab_loop,
             };
             if let Some(a) = render_player_dock(
                 ctx,
@@ -630,12 +669,25 @@ impl eframe::App for YoutubeGuiApp {
                     }
                     ui.add_space(8.0);
                     let on_new = matches!(current_view, View::NewVideos);
+                    let new_label = if unwatched_new_count > 0 {
+                        format!("🆕 New Videos ({unwatched_new_count})")
+                    } else {
+                        "🆕 New Videos".to_string()
+                    };
                     if ui
-                        .selectable_label(on_new, "🆕 New Videos")
+                        .selectable_label(on_new, new_label)
                         .on_hover_text("Latest uploads from your subscriptions (Alt+2)")
                         .clicked()
                     {
                         action = PendingAction::GoToNewVideos;
+                    }
+                    if active_profile != "default" {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!("👤 {active_profile}"))
+                                .small()
+                                .color(egui::Color32::from_rgb(130, 210, 255)),
+                        );
                     }
                     ui.add_space(8.0);
                     let on_playlists = matches!(
@@ -1096,6 +1148,8 @@ mod gui_coverage_tests {
                 "dQw4w9WgXcQ".to_string(),
                 "Clean DeArrow Title".to_string(),
             )]),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
             recent_searches: VecDeque::from(["rust async".to_string()]),
             last_dismissed_video: Some("old_vid".to_string()),
             audio_cancel_token: None,
@@ -1107,6 +1161,8 @@ mod gui_coverage_tests {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".to_string(),
+            active_profile: "default".to_string(),
+            last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
         }))
@@ -1221,6 +1277,7 @@ mod gui_coverage_tests {
             text_display: "Great breakdown at 01:30 and 05:00!".into(),
             like_count: 99,
             published_at: "2026-04-02T10:00:00Z".into(),
+            ..Default::default()
         };
 
         let mut client_id = String::new();
@@ -1481,6 +1538,7 @@ mod gui_actions_and_branches_tests {
                     text_display: "Awesome at 01:30!".into(),
                     like_count: 5,
                     published_at: "2026-04-02".into(),
+                    ..Default::default()
                 }],
             );
         }
@@ -1516,6 +1574,8 @@ mod gui_actions_and_branches_tests {
             toast: None,
             sponsor_segments: HashMap::new(),
             dearrow_titles: HashMap::new(),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
             recent_searches: VecDeque::new(),
             last_dismissed_video: None,
             audio_cancel_token: None,
@@ -1527,6 +1587,8 @@ mod gui_actions_and_branches_tests {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".into(),
+            active_profile: "default".into(),
+            last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
         }));

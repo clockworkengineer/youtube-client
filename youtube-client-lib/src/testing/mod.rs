@@ -253,6 +253,7 @@ impl CommentWriter for MockYoutubeClient {
             text_display: text.to_string(),
             published_at: "Just now".to_string(),
             like_count: 0,
+            ..Default::default()
         };
         list.push(comment.clone());
         Ok(comment)

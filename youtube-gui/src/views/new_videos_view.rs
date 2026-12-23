@@ -78,6 +78,11 @@ pub fn render_new_videos_view(
         .data_mut(|d| d.get_temp::<String>(group_id))
         .unwrap_or_default();
 
+    let grid_id = ui.make_persistent_id("new_videos_grid_layout");
+    let mut use_grid = ui
+        .data_mut(|d| d.get_temp::<bool>(grid_id))
+        .unwrap_or(false);
+
     let store = youtube_client_lib::LocalProfileStore::load_default();
     let groups = store.list_groups();
 
@@ -218,10 +223,19 @@ pub fn render_new_videos_view(
                 }
             }
         }
+
+        ui.separator();
+        if ui.selectable_label(!use_grid, "☰ List").clicked() {
+            use_grid = false;
+        }
+        if ui.selectable_label(use_grid, "⊞ Grid").clicked() {
+            use_grid = true;
+        }
     });
 
     ui.data_mut(|d| {
         d.insert_temp(confirm_id, confirm_clear_all);
+        d.insert_temp(grid_id, use_grid);
         d.insert_temp(
             status_filter_id,
             match status_filter {
@@ -333,20 +347,44 @@ pub fn render_new_videos_view(
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for video in filtered {
-                            let mut card_action = PendingAction::None;
-                            draw_video_card_with_dismiss(
-                                state,
-                                http_client,
-                                audio_tx,
-                                ui,
-                                ctx,
-                                video,
-                                &mut card_action,
-                                true,
-                            );
-                            if !matches!(card_action, PendingAction::None) {
-                                action = Some(card_action);
+                        if use_grid && ui.available_width() >= 760.0 {
+                            let cols = 2;
+                            for row in filtered.chunks(cols) {
+                                ui.columns(cols, |columns| {
+                                    for (idx, video) in row.iter().enumerate() {
+                                        let mut card_action = PendingAction::None;
+                                        draw_video_card_with_dismiss(
+                                            state,
+                                            http_client,
+                                            audio_tx,
+                                            &mut columns[idx],
+                                            ctx,
+                                            video,
+                                            &mut card_action,
+                                            true,
+                                        );
+                                        if !matches!(card_action, PendingAction::None) {
+                                            action = Some(card_action);
+                                        }
+                                    }
+                                });
+                            }
+                        } else {
+                            for video in filtered {
+                                let mut card_action = PendingAction::None;
+                                draw_video_card_with_dismiss(
+                                    state,
+                                    http_client,
+                                    audio_tx,
+                                    ui,
+                                    ctx,
+                                    video,
+                                    &mut card_action,
+                                    true,
+                                );
+                                if !matches!(card_action, PendingAction::None) {
+                                    action = Some(card_action);
+                                }
                             }
                         }
                     });

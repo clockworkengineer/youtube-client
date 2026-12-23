@@ -23,6 +23,7 @@ pub struct PlayerDockParams<'a> {
     pub repeat_mode: youtube_client_lib::RepeatMode,
     pub show_queue_drawer: bool,
     pub sleep_remaining_secs: Option<u64>,
+    pub ab_loop: Option<(f32, f32)>,
 }
 
 /// Render the bottom playback transport dock using an injected [`PlaybackController`].
@@ -154,6 +155,30 @@ pub fn render_player_dock(
                 action = Some(PendingAction::CycleRepeatMode);
             }
 
+            if !params.title.is_empty() && !params.is_external_mpv {
+                let ab_label = match params.ab_loop {
+                    None => "🔁 A–B".to_string(),
+                    Some((a, b)) if b <= a => format!(
+                        "🔁 A:{} → Set B",
+                        youtube_client_lib::utils::format_time_mmss(a)
+                    ),
+                    Some((a, b)) => format!(
+                        "🔁 {}–{}",
+                        youtube_client_lib::utils::format_time_mmss(a),
+                        youtube_client_lib::utils::format_time_mmss(b)
+                    ),
+                };
+                if ui
+                    .selectable_label(params.ab_loop.is_some(), ab_label)
+                    .on_hover_text(
+                        "Click to set A, click again to set B, click again to clear loop",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::ToggleAbLoop);
+                }
+            }
+
             if ui
                 .selectable_label(
                     params.show_queue_drawer,
@@ -209,11 +234,15 @@ pub fn render_player_dock(
                 }
 
                 ui.add_space(10.0);
-                ui.label("🔊");
-                let mut vol = *volume;
+                let max_vol = if params.is_external_mpv { 1.0 } else { 1.5 };
+                ui.label(if *volume > 1.02 { "🔊+" } else { "🔊" });
+                let mut vol = (*volume).clamp(0.0, max_vol);
                 if ui
-                    .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
-                    .on_hover_text(format!("Volume: {:.0}%", vol * 100.0))
+                    .add(egui::Slider::new(&mut vol, 0.0..=max_vol).show_value(false))
+                    .on_hover_text(format!(
+                        "Volume: {:.0}% (up to 150% boost for audio)",
+                        vol * 100.0
+                    ))
                     .changed()
                 {
                     *volume = vol;

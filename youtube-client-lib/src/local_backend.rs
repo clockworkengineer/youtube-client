@@ -34,20 +34,34 @@ use crate::utils::{
 pub struct LocalPrivacyBackend {
     store: LocalProfileStore,
     http_client: Client,
-    invidious_instance: Option<String>,
+    invidious_pool: crate::invidious::InvidiousPool,
 }
 
 impl LocalPrivacyBackend {
     /// Create a new local privacy backend using the provided [`LocalProfileStore`].
     pub fn new(store: LocalProfileStore) -> Self {
         let cfg = crate::config::load_config();
+        let mut instances = Vec::new();
+        if let Some(primary) = cfg.invidious_instance {
+            let trimmed = primary.trim().trim_end_matches('/').to_string();
+            if !trimmed.is_empty() {
+                instances.push(trimmed);
+            }
+        }
+        if let Some(extra) = cfg.invidious_instances {
+            for url in extra {
+                let trimmed = url.trim().trim_end_matches('/').to_string();
+                if !trimmed.is_empty() && !instances.contains(&trimmed) {
+                    instances.push(trimmed);
+                }
+            }
+        }
+        let http_client = default_http_client();
+        let invidious_pool = crate::invidious::InvidiousPool::new(http_client.clone(), instances);
         Self {
             store,
-            http_client: default_http_client(),
-            invidious_instance: cfg
-                .invidious_instance
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim_end_matches('/').to_string()),
+            http_client,
+            invidious_pool,
         }
     }
 
@@ -60,9 +74,29 @@ impl LocalPrivacyBackend {
     pub fn with_invidious_instance(mut self, url: impl Into<String>) -> Self {
         let trimmed = url.into().trim().trim_end_matches('/').to_string();
         if !trimmed.is_empty() {
-            self.invidious_instance = Some(trimmed);
+            let mut instances = self.invidious_pool.instances().to_vec();
+            if !instances.contains(&trimmed) {
+                instances.insert(0, trimmed);
+            }
+            self.invidious_pool =
+                crate::invidious::InvidiousPool::new(self.http_client.clone(), instances);
         }
         self
+    }
+
+    /// Fetch related/recommended videos via configured Invidious failover mirrors.
+    pub async fn fetch_related_videos(&self, video_id: &str, limit: usize) -> Vec<Video> {
+        if !is_valid_video_id(video_id) {
+            return Vec::new();
+        }
+        let mut vids = self
+            .invidious_pool
+            .fetch_related_videos(video_id, limit)
+            .await
+            .unwrap_or_default();
+        let rules = self.store.filter_rules();
+        vids.retain(|v| !rules.should_hide(v));
+        vids
     }
 
     /// Access the underlying [`LocalProfileStore`].
@@ -308,10 +342,9 @@ impl VideoReader for LocalPrivacyBackend {
         }
         let limit = max_results.clamp(1, 50);
 
-        // 1. Try configured Invidious instance first if set
-        if let Some(ref instance) = self.invidious_instance {
-            let inv = crate::invidious::InvidiousClient::new(self.http_client.clone(), instance);
-            if let Some(mut vids) = inv.search_videos(trimmed, limit).await {
+        // 1. Try configured Invidious failover pool first if any mirrors are set
+        if !self.invidious_pool.instances().is_empty() {
+            if let Some(mut vids) = self.invidious_pool.search_videos(trimmed, limit).await {
                 let rules = self.store.filter_rules();
                 vids.retain(|v| !rules.should_hide(v));
                 return Ok(vids);
@@ -388,10 +421,13 @@ impl CommentReader for LocalPrivacyBackend {
             )));
         }
 
-        // Try Invidious comments API if configured
-        if let Some(ref instance) = self.invidious_instance {
-            let inv = crate::invidious::InvidiousClient::new(self.http_client.clone(), instance);
-            if let Some(comments) = inv.fetch_comments(video_id, max_results).await {
+        // Try Invidious comments API failover pool if configured
+        if !self.invidious_pool.instances().is_empty() {
+            if let Some(comments) = self
+                .invidious_pool
+                .fetch_comments(video_id, max_results)
+                .await
+            {
                 return Ok(Page::new(comments, None));
             }
         }

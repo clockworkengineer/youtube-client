@@ -14,6 +14,10 @@ pub struct SettingsFormState {
     pub sponsorblock_categories: Vec<String>,
     pub local_mode: bool,
     pub invidious_instance: String,
+    pub invidious_instances_input: String,
+    pub download_rate_limit: String,
+    pub new_profile_name: String,
+    pub backup_file_path: String,
     pub hide_shorts: bool,
     pub dearrow_enabled: bool,
     pub distraction_free_mode: bool,
@@ -50,6 +54,10 @@ impl Default for SettingsFormState {
             sponsorblock_categories: config.sponsorblock_categories.unwrap_or(default_cats),
             local_mode: config.local_mode.unwrap_or(false),
             invidious_instance: config.invidious_instance.unwrap_or_default(),
+            invidious_instances_input: config.invidious_instances.unwrap_or_default().join(", "),
+            download_rate_limit: config.download_rate_limit.unwrap_or_default(),
+            new_profile_name: String::new(),
+            backup_file_path: String::new(),
             hide_shorts: config.hide_shorts.unwrap_or(false),
             dearrow_enabled: config.dearrow_enabled.unwrap_or(true),
             distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
@@ -76,6 +84,12 @@ impl SettingsFormState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let invidious_instances = self
+            .invidious_instances_input
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         PendingAction::SaveSettings(Box::new(SettingsUpdate {
             player_path: non_empty(&self.player_path),
@@ -88,6 +102,8 @@ impl SettingsFormState {
             sponsorblock_categories: self.sponsorblock_categories.clone(),
             local_mode: self.local_mode,
             invidious_instance: non_empty(&self.invidious_instance),
+            invidious_instances,
+            download_rate_limit: non_empty(&self.download_rate_limit),
             hide_shorts: self.hide_shorts,
             dearrow_enabled: self.dearrow_enabled,
             distraction_free_mode: self.distraction_free_mode,
@@ -114,6 +130,8 @@ impl SettingsFormState {
             .collect();
         self.local_mode = false;
         self.invidious_instance.clear();
+        self.invidious_instances_input.clear();
+        self.download_rate_limit.clear();
         self.hide_shorts = false;
         self.dearrow_enabled = true;
         self.distraction_free_mode = false;
@@ -168,6 +186,68 @@ pub fn render_settings_view(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.group(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("👤 Multi-Profile Workspaces")
+                                .strong()
+                                .size(15.0),
+                        );
+                        help_badge(
+                            ui,
+                            "Maintain separate subscription feeds, channel groups, and local playlists for Work, Music, Kids, or Study.",
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let profiles = youtube_client_lib::LocalProfileStore::list_profiles();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Active Profile:");
+                        for prof in &profiles {
+                            let is_active = state.active_profile == *prof;
+                            if ui.selectable_label(is_active, format!("👤 {prof}")).clicked()
+                                && !is_active
+                            {
+                                action = Some(PendingAction::SwitchProfile {
+                                    name: prof.clone(),
+                                });
+                            }
+                            if prof != "default" && !is_active {
+                                if ui
+                                    .small_button("✖")
+                                    .on_hover_text(format!("Delete profile '{prof}'"))
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::DeleteProfile {
+                                        name: prof.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("New Profile:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.new_profile_name)
+                                .hint_text("e.g. Work, Music, Study...")
+                                .desired_width(180.0),
+                        );
+                        let can_create = !form_state.new_profile_name.trim().is_empty();
+                        if ui
+                            .add_enabled(can_create, egui::Button::new("+ Create & Switch"))
+                            .clicked()
+                        {
+                            let name = form_state.new_profile_name.trim().to_string();
+                            form_state.new_profile_name.clear();
+                            action = Some(PendingAction::CreateProfile { name });
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(12.0);
+
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -390,6 +470,15 @@ pub fn render_settings_view(
                         &mut form_state.sponsorblock_remove_downloads,
                         "Permanently cut SponsorBlock segments out of downloaded files",
                     );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Download Speed Limit (optional):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.download_rate_limit)
+                                .hint_text("e.g. 5M or 500K (blank = unlimited)")
+                                .desired_width(190.0),
+                        );
+                    });
                 });
             });
 
@@ -511,6 +600,15 @@ pub fn render_settings_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.invidious_instance)
                                 .hint_text("e.g. https://inv.nadeko.net (blank = yt-dlp fallback)")
+                                .desired_width(280.0),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Invidious Failover Mirrors (comma-separated):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.invidious_instances_input)
+                                .hint_text("e.g. https://inv.nadeko.net, https://yewtu.be")
                                 .desired_width(280.0),
                         );
                     });
@@ -714,6 +812,49 @@ pub fn render_settings_view(
                             let trimmed = form_state.import_file_path.trim();
                             action = Some(PendingAction::ImportSubscriptionsFile {
                                 path: std::path::PathBuf::from(trimmed),
+                            });
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Full Portable Workspace Backup (Config, Local Profile, Queue, Bookmarks, Watched State — secrets redacted)",
+                        )
+                        .size(12.0)
+                        .color(egui::Color32::LIGHT_GRAY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("📦 Export Workspace Backup (.json)")
+                            .on_hover_text(
+                                "Save youtube_workspace_backup.json into your Downloads directory",
+                            )
+                            .clicked()
+                        {
+                            action = Some(PendingAction::ExportWorkspaceBackup {
+                                path: state.downloads_dir.join("youtube_workspace_backup.json"),
+                            });
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Restore Backup JSON:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form_state.backup_file_path)
+                                .hint_text("Path to youtube_workspace_backup.json...")
+                                .desired_width(240.0),
+                        );
+                        let can_restore = !form_state.backup_file_path.trim().is_empty();
+                        if ui
+                            .add_enabled(can_restore, egui::Button::new("♻ Restore"))
+                            .clicked()
+                        {
+                            action = Some(PendingAction::RestoreWorkspaceBackup {
+                                path: std::path::PathBuf::from(form_state.backup_file_path.trim()),
                             });
                         }
                     });

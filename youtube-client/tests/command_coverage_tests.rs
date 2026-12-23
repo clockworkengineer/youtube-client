@@ -215,6 +215,7 @@ fn test_all_formatters_exhaustive() {
         text_display: "Nice video!".into(),
         like_count: 42,
         published_at: "2026-04-01".into(),
+        ..Default::default()
     };
     let ch = ChannelDetails {
         id: "UC123".into(),

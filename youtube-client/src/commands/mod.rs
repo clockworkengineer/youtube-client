@@ -31,8 +31,8 @@ pub use playlist_manage::{
 };
 pub use playlists::execute_playlists;
 pub use power_tools::{
-    execute_doctor, execute_feed, execute_groups, execute_playlist_add_video, execute_transcript,
-    execute_watch_later,
+    execute_backup, execute_doctor, execute_feed, execute_groups, execute_playlist_add_video,
+    execute_queue, execute_restore, execute_sync_channel, execute_transcript, execute_watch_later,
 };
 pub use rate::execute_rate;
 pub use search::execute_search;

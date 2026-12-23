@@ -138,7 +138,7 @@ impl PlaybackController for HybridPlaybackController {
     }
 
     fn set_volume(&self, volume: f32) {
-        let clamped = volume.clamp(0.0, 1.0);
+        let clamped = volume.clamp(0.0, 1.5);
         let pipe_opt = {
             let mut s = lock_state(&self.state);
             s.player_state.volume = clamped;

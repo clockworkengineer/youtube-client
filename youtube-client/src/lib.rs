@@ -485,6 +485,62 @@ pub enum Commands {
         #[arg(short, long)]
         video_id: String,
     },
+
+    /// Export a portable JSON backup of your entire workspace (config, local profile, queue, bookmarks)
+    Backup {
+        /// Destination backup JSON file path
+        #[arg(short, long, default_value = "youtube_workspace_backup.json")]
+        output: PathBuf,
+    },
+
+    /// Restore a portable workspace backup JSON file
+    Restore {
+        /// Source backup JSON file path
+        #[arg(short, long)]
+        input: PathBuf,
+    },
+
+    /// Inspect or modify the persistent Up Next playback queue (list, add, shuffle, clear)
+    Queue {
+        /// Action: list, add, shuffle, or clear
+        #[arg(default_value = "list")]
+        action: String,
+
+        /// Video ID (required for add)
+        #[arg(short, long)]
+        video_id: Option<String>,
+
+        /// Optional video title (for add)
+        #[arg(short, long)]
+        title: Option<String>,
+
+        /// Queue as audio-only track (for add)
+        #[arg(long, default_value_t = false)]
+        audio: bool,
+
+        /// Output results as formatted JSON (for list)
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+
+    /// Incrementally download new uploads from a channel using yt-dlp's download archive
+    SyncChannel {
+        /// The YouTube Channel ID to sync
+        #[arg(short, long)]
+        channel_id: String,
+
+        /// Optional target downloads directory
+        #[arg(short, long)]
+        output_dir: Option<PathBuf>,
+
+        /// Download as MP3 audio (podcast mode) instead of MP4 video
+        #[arg(long, default_value_t = false)]
+        audio_only: bool,
+
+        /// Maximum latest RSS uploads to check (0 = all in RSS feed)
+        #[arg(short, long, default_value_t = 5)]
+        limit: usize,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,5 +727,20 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
             playlist_id,
             video_id,
         } => execute_playlist_add_video(&ctx, playlist_id, video_id).await,
+        Commands::Backup { output } => execute_backup(output).await,
+        Commands::Restore { input } => execute_restore(input).await,
+        Commands::Queue {
+            action,
+            video_id,
+            title,
+            audio,
+            json,
+        } => execute_queue(action, video_id, title, audio, json).await,
+        Commands::SyncChannel {
+            channel_id,
+            output_dir,
+            audio_only,
+            limit,
+        } => execute_sync_channel(channel_id, output_dir, audio_only, limit).await,
     }
 }

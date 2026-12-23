@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::actions::{
     fetch_playlist_videos, fetch_search_results, fetch_videos, spawn_add_to_playlist,
-    spawn_create_playlist, spawn_delete_playlist, spawn_fetch_comments, spawn_fetch_more_comments,
-    spawn_fetch_new_videos, spawn_fetch_playlists, spawn_fetch_subscriptions, spawn_post_comment,
-    spawn_rate_video, spawn_remove_from_playlist, spawn_subscribe, spawn_unsubscribe,
+    spawn_create_playlist, spawn_delete_playlist, spawn_download_clip, spawn_fetch_comments,
+    spawn_fetch_more_comments, spawn_fetch_new_videos, spawn_fetch_playlists,
+    spawn_fetch_subscriptions, spawn_fetch_transcript, spawn_post_comment, spawn_rate_video,
+    spawn_remove_from_playlist, spawn_subscribe, spawn_unsubscribe,
 };
 use crate::types::{AppState, PendingAction, View, lock_state};
 
@@ -562,6 +563,26 @@ pub fn handle_library_action(
                 Err(e) => s_lock.set_toast(format!("Could not assign group: {e}"), true),
             }
             ctx.request_repaint();
+            true
+        }
+        PendingAction::FetchTranscript { video_id, lang } => {
+            spawn_fetch_transcript(state.clone(), ctx.clone(), video_id.clone(), lang.clone());
+            true
+        }
+        PendingAction::DownloadClip {
+            video,
+            start,
+            end,
+            is_audio,
+        } => {
+            spawn_download_clip(
+                state.clone(),
+                ctx.clone(),
+                video.clone(),
+                start.clone(),
+                end.clone(),
+                *is_audio,
+            );
             true
         }
         _ => false,

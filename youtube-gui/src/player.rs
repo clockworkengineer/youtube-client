@@ -70,6 +70,7 @@ fn start_decoded_source<R>(
             s.player_state.buffering = false;
             s.player_state.duration_secs = duration_secs;
             s.player_state.position_secs = 0.0;
+            s.player_state.ab_loop = None;
             s.set_toast(format!("Playing: {title}"), false);
 
             if let Some(start) = start_secs {
@@ -187,6 +188,7 @@ pub fn spawn_audio_worker(
                             s.player_state.current_title.clear();
                             s.player_state.position_secs = 0.0;
                             s.player_state.duration_secs = 0.0;
+                            s.player_state.ab_loop = None;
                         }
                         PlayerCommand::SetVolume(vol) => {
                             if let Some(sink) = &sink_opt {
@@ -247,6 +249,15 @@ pub fn spawn_audio_worker(
                             let mut s = lock_state(&state);
                             if s.player_state.playing && !s.player_state.buffering {
                                 s.player_state.position_secs = pos;
+                                // A–B segment loop enforcement during in-app Rodio playback
+                                if let Some((a, b)) = s.player_state.ab_loop {
+                                    if b > a && pos >= b {
+                                        let dest = std::time::Duration::from_secs_f32(a);
+                                        if sink.try_seek(dest).is_ok() {
+                                            s.player_state.position_secs = a;
+                                        }
+                                    }
+                                }
                                 let dur = s.player_state.duration_secs;
                                 if let Some(vid) = s.player_state.current_video_id.clone() {
                                     // SponsorBlock auto-skip during in-app Rodio audio playback

@@ -42,6 +42,7 @@
 pub mod audio;
 pub mod auth;
 pub mod backend;
+pub mod backup;
 pub mod bookmarks;
 pub mod builder;
 pub mod cache;
@@ -74,6 +75,7 @@ pub mod ytdlp_metadata;
 pub use audio::*;
 pub use auth::*;
 pub use backend::*;
+pub use backup::*;
 pub use bookmarks::*;
 pub use builder::YoutubeClientBuilder;
 pub use cache::*;

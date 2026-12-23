@@ -26,6 +26,8 @@ pub struct PlayOptions {
     pub title: Option<String>,
     /// Optional MPV IPC server named pipe or UNIX domain socket path.
     pub ipc_pipe: Option<String>,
+    /// Launch MPV in always-on-top Picture-in-Picture mini-player mode.
+    pub pip_mode: bool,
 }
 
 impl PlayOptions {
@@ -67,6 +69,12 @@ impl PlayOptions {
     /// Set MPV IPC server socket / pipe path.
     pub fn with_ipc_pipe(mut self, ipc_pipe: impl Into<String>) -> Self {
         self.ipc_pipe = Some(ipc_pipe.into());
+        self
+    }
+
+    /// Enable Picture-in-Picture (always-on-top mini-player) mode in MPV.
+    pub fn with_pip_mode(mut self, pip_mode: bool) -> Self {
+        self.pip_mode = pip_mode;
         self
     }
 }
@@ -238,6 +246,13 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
 
     if let Some(ref pipe) = opts.ipc_pipe {
         cmd.arg(format!("--input-ipc-server={pipe}"));
+    }
+
+    if opts.pip_mode {
+        cmd.arg("--ontop");
+        cmd.arg("--no-border");
+        cmd.arg("--autofit=32%");
+        cmd.arg("--geometry=100%:100%");
     }
 
     let target_str = target.to_string_lossy();

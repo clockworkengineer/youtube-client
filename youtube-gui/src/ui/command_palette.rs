@@ -100,18 +100,99 @@ pub fn render_command_palette(
                     }
 
                     if !q_lower.is_empty() {
-                        let matching_subs: Vec<youtube_client_lib::Subscription> = {
+                        let (
+                            matching_subs,
+                            matching_library,
+                            matching_history,
+                            matching_bookmarks,
+                            active_profile,
+                        ) = {
                             let s = lock_state(state);
-                            match &s.subscriptions {
+                            let subs: Vec<youtube_client_lib::Subscription> = match &s.subscriptions
+                            {
                                 Some(Ok(subs)) => subs
                                     .iter()
                                     .filter(|c| c.title.to_lowercase().contains(&q_lower))
-                                    .take(8)
+                                    .take(6)
                                     .cloned()
                                     .collect(),
                                 _ => Vec::new(),
-                            }
+                            };
+                            let lib: Vec<youtube_client_lib::utils::DownloadedItem> = s
+                                .library_items
+                                .iter()
+                                .filter(|it| {
+                                    it.file_name.to_lowercase().contains(&q_lower)
+                                        || it
+                                            .video_id
+                                            .as_deref()
+                                            .unwrap_or_default()
+                                            .to_lowercase()
+                                            .contains(&q_lower)
+                                })
+                                .take(5)
+                                .cloned()
+                                .collect();
+                            let hist: Vec<(String, youtube_client_lib::utils::PlaybackProgress)> =
+                                s.playback_positions
+                                    .iter()
+                                    .filter(|(vid, p)| {
+                                        vid.to_lowercase().contains(&q_lower)
+                                            || p.title
+                                                .as_deref()
+                                                .unwrap_or_default()
+                                                .to_lowercase()
+                                                .contains(&q_lower)
+                                    })
+                                    .take(5)
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect();
+                            let bms: Vec<(String, youtube_client_lib::VideoBookmark)> = s
+                                .bookmarks
+                                .entries
+                                .iter()
+                                .flat_map(|(vid, list)| {
+                                    list.iter()
+                                        .filter(|b| {
+                                            b.label.to_lowercase().contains(&q_lower)
+                                                || vid.to_lowercase().contains(&q_lower)
+                                        })
+                                        .map(move |b| (vid.clone(), b.clone()))
+                                })
+                                .take(5)
+                                .collect();
+                            (subs, lib, hist, bms, s.active_profile.clone())
                         };
+
+                        let profiles: Vec<String> =
+                            youtube_client_lib::LocalProfileStore::list_profiles()
+                                .into_iter()
+                                .filter(|p| {
+                                    p.to_lowercase().contains(&q_lower) && *p != active_profile
+                                })
+                                .take(4)
+                                .collect();
+                        if !profiles.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Switch Profile")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            for prof in profiles {
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        format!("👤 Switch to Profile: {prof}"),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::SwitchProfile { name: prof });
+                                    *open = false;
+                                }
+                            }
+                        }
+
                         if !matching_subs.is_empty() {
                             ui.separator();
                             ui.label(
@@ -121,13 +202,90 @@ pub fn render_command_palette(
                             );
                             for sub in matching_subs {
                                 if ui
-                                    .selectable_label(false, format!("👤 {}", sub.title))
+                                    .selectable_label(false, format!("📺 {}", sub.title))
                                     .clicked()
                                 {
                                     action = Some(PendingAction::LoadChannel {
                                         id: sub.channel_id,
                                         title: sub.title,
                                         description: sub.description,
+                                    });
+                                    *open = false;
+                                }
+                            }
+                        }
+
+                        if !matching_library.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Offline Library")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            for item in matching_library {
+                                let icon = if item.is_audio { "🎵" } else { "🎬" };
+                                if ui
+                                    .selectable_label(false, format!("{icon} {}", item.file_name))
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::PlayLocal {
+                                        path: item.path,
+                                        title: item.file_name,
+                                        video_id: item.video_id,
+                                        start_secs: None,
+                                    });
+                                    *open = false;
+                                }
+                            }
+                        }
+
+                        if !matching_history.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Watch History (Resume)")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            for (vid_id, prog) in matching_history {
+                                let label = prog
+                                    .title
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Video ({vid_id})"));
+                                let ts =
+                                    youtube_client_lib::utils::format_time_mmss(prog.position_secs);
+                                if ui
+                                    .selectable_label(false, format!("⏱ {label} ({ts})"))
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::StreamVideo {
+                                        video_id: vid_id,
+                                        start_secs: Some(prog.position_secs),
+                                    });
+                                    *open = false;
+                                }
+                            }
+                        }
+
+                        if !matching_bookmarks.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Timestamp Bookmarks")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            for (vid_id, bm) in matching_bookmarks {
+                                let ts =
+                                    youtube_client_lib::utils::format_time_mmss(bm.position_secs);
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        format!("🔖 {ts} — {} ({vid_id})", bm.label),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::StreamVideo {
+                                        video_id: vid_id,
+                                        start_secs: Some(bm.position_secs),
                                     });
                                     *open = false;
                                 }

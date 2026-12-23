@@ -62,7 +62,12 @@ pub fn handle_playback_action(
         PendingAction::StreamVideo {
             video_id,
             start_secs,
+        }
+        | PendingAction::StreamVideoPip {
+            video_id,
+            start_secs,
         } => {
+            let pip_mode = matches!(action, PendingAction::StreamVideoPip { .. });
             let state_clone = state.clone();
             let ctx_clone = ctx.clone();
             let vid = video_id.clone();
@@ -70,7 +75,14 @@ pub fn handle_playback_action(
 
             {
                 let mut s = lock_state(state);
-                s.set_toast("Opening stream in external media player...", false);
+                s.set_toast(
+                    if pip_mode {
+                        "Opening floating Picture-in-Picture window..."
+                    } else {
+                        "Opening stream in external media player..."
+                    },
+                    false,
+                );
             }
 
             tokio::spawn(async move {
@@ -200,7 +212,7 @@ pub fn handle_playback_action(
                         None
                     }
                 };
-                if is_mpv {
+                if is_mpv && !pip_mode {
                     if let Some(ref pipe) = existing_pipe {
                         let ipc = youtube_client_lib::MpvIpcClient::new(pipe.clone());
                         if ipc.loadfile(&target_uri, "replace").is_ok() {
@@ -235,6 +247,7 @@ pub fn handle_playback_action(
                     .with_start_secs(start)
                     .with_title(Some(video_title.clone()))
                     .with_log_file(Some(log_file.clone()))
+                    .with_pip_mode(pip_mode)
                     .with_cookies_file(youtube_client_lib::config::resolve_cookies_file(None))
                     .with_cookies_from_browser(
                         youtube_client_lib::config::resolve_cookies_from_browser(None),
@@ -698,6 +711,49 @@ pub fn handle_playback_action(
         PendingAction::MpvQuit => {
             use crate::playback_controller::{HybridPlaybackController, PlaybackController};
             HybridPlaybackController::new(state.clone(), audio_tx.clone()).stop();
+            true
+        }
+        PendingAction::ToggleAbLoop => {
+            let mut s = lock_state(state);
+            let pos = s.player_state.position_secs;
+            match s.player_state.ab_loop {
+                None => {
+                    s.player_state.ab_loop = Some((pos, 0.0));
+                    s.set_toast(
+                        format!(
+                            "🔁 Loop point A set at {}",
+                            youtube_client_lib::utils::format_time_mmss(pos)
+                        ),
+                        false,
+                    );
+                }
+                Some((a, b)) if b <= a => {
+                    if pos > a + 0.5 {
+                        s.player_state.ab_loop = Some((a, pos));
+                        s.set_toast(
+                            format!(
+                                "🔁 Looping {} – {}",
+                                youtube_client_lib::utils::format_time_mmss(a),
+                                youtube_client_lib::utils::format_time_mmss(pos)
+                            ),
+                            false,
+                        );
+                    } else {
+                        s.player_state.ab_loop = None;
+                        s.set_toast("A–B loop cleared.", false);
+                    }
+                }
+                Some(_) => {
+                    s.player_state.ab_loop = None;
+                    s.set_toast("A–B loop cleared.", false);
+                }
+            }
+            true
+        }
+        PendingAction::ClearAbLoop => {
+            let mut s = lock_state(state);
+            s.player_state.ab_loop = None;
+            s.set_toast("A–B loop cleared.", false);
             true
         }
         _ => false,

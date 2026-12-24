@@ -98,9 +98,11 @@ fn start_decoded_source<R>(
 /// Spawn the background Rodio audio thread for local audio decoding and playback.
 pub fn spawn_audio_worker(
     state: Arc<Mutex<AppState>>,
+    audio_tx: std::sync::mpsc::Sender<PlayerCommand>,
     audio_rx: std::sync::mpsc::Receiver<PlayerCommand>,
     ctx: egui::Context,
 ) {
+    let rt_handle = tokio::runtime::Handle::try_current().ok();
     std::thread::spawn(move || {
         let mut stream_opt: Option<rodio::MixerDeviceSink> = None;
         let mut sink_opt: Option<rodio::Player> = None;
@@ -220,6 +222,7 @@ pub fn spawn_audio_worker(
                         if has_active_track && sink.empty() {
                             has_active_track = false;
                             let mut updated = false;
+                            let mut auto_next = false;
                             {
                                 let mut s = lock_state(&state);
                                 if !s.player_state.buffering {
@@ -235,10 +238,28 @@ pub fn spawn_audio_worker(
                                         || s.queue.repeat_mode()
                                             != youtube_client_lib::RepeatMode::Off
                                     {
-                                        s.pending_auto_action =
-                                            Some(crate::types::PendingAction::PlayNextInQueue);
+                                        auto_next = true;
+                                        if rt_handle.is_none() {
+                                            s.pending_auto_action =
+                                                Some(crate::types::PendingAction::PlayNextInQueue);
+                                        }
                                     }
                                     updated = true;
+                                }
+                            }
+                            if auto_next {
+                                if let Some(ref handle) = rt_handle {
+                                    let st = state.clone();
+                                    let tx = audio_tx.clone();
+                                    let c = ctx.clone();
+                                    handle.spawn(async move {
+                                        crate::handlers::playback::handle_playback_action(
+                                            &crate::types::PendingAction::PlayNextInQueue,
+                                            &st,
+                                            &tx,
+                                            &c,
+                                        );
+                                    });
                                 }
                             }
                             if updated {

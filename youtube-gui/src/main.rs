@@ -176,7 +176,12 @@ impl YoutubeGuiApp {
 
         // Spawn Rodio background audio thread and channel listener
         let (audio_tx, audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
-        player::spawn_audio_worker(state.clone(), audio_rx, cc.egui_ctx.clone());
+        player::spawn_audio_worker(
+            state.clone(),
+            audio_tx.clone(),
+            audio_rx,
+            cc.egui_ctx.clone(),
+        );
 
         // Trigger background initial fetch of user's subscriptions
         spawn_fetch_subscriptions(state.clone(), cc.egui_ctx.clone());

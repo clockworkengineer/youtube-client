@@ -28,6 +28,8 @@ pub struct PlayOptions {
     pub ipc_pipe: Option<String>,
     /// Launch MPV in always-on-top Picture-in-Picture mini-player mode.
     pub pip_mode: bool,
+    /// Exit external player automatically when playback reaches EOF (e.g. VLC `--play-and-exit`).
+    pub play_and_exit: bool,
 }
 
 impl PlayOptions {
@@ -75,6 +77,12 @@ impl PlayOptions {
     /// Enable Picture-in-Picture (always-on-top mini-player) mode in MPV.
     pub fn with_pip_mode(mut self, pip_mode: bool) -> Self {
         self.pip_mode = pip_mode;
+        self
+    }
+
+    /// Instruct the external player to exit automatically when playback finishes (e.g. VLC `--play-and-exit`).
+    pub fn with_play_and_exit(mut self, play_and_exit: bool) -> Self {
+        self.play_and_exit = play_and_exit;
         self
     }
 }
@@ -246,6 +254,9 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
 
     if let Some(ref pipe) = opts.ipc_pipe {
         cmd.arg(format!("--input-ipc-server={pipe}"));
+        if !opts.play_and_exit {
+            cmd.arg("--keep-open=yes");
+        }
     }
 
     if opts.pip_mode {
@@ -275,8 +286,12 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
     }
 }
 
-/// Apply standard VLC start-offset and media-title flags to `cmd`.
+/// Apply standard VLC start-offset, media-title, and play-and-exit flags to `cmd`.
 fn apply_vlc_args(cmd: &mut Command, opts: &PlayOptions) {
+    if opts.play_and_exit {
+        cmd.arg("--play-and-exit");
+    }
+
     if let Some(start) = opts.start_secs {
         if start > 1.0 {
             cmd.arg(format!("--start-time={start:.0}"));
@@ -713,6 +728,11 @@ impl PlayerRegistry {
 
     /// Launch playback by iterating registered players in priority order until one succeeds.
     pub fn launch(&self, target: &OsStr, opts: &PlayOptions) -> Result<(), String> {
+        self.launch_child(target, opts).map(|_| ())
+    }
+
+    /// Launch playback and return the spawned [`Child`] process handle for exit monitoring.
+    pub fn launch_child(&self, target: &OsStr, opts: &PlayOptions) -> Result<Child, String> {
         let target_str = target.to_string_lossy();
         let log_file_path = opts
             .log_file
@@ -725,7 +745,7 @@ impl PlayerRegistry {
             }
 
             match player.launch(target, opts) {
-                Ok(_) => {
+                Ok(child) => {
                     append_to_log(
                         &log_file_path,
                         "INFO",
@@ -734,7 +754,7 @@ impl PlayerRegistry {
                             player.display_name()
                         ),
                     );
-                    return Ok(());
+                    return Ok(child);
                 }
                 Err(err) => {
                     append_to_log(

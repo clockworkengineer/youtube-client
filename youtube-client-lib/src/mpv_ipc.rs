@@ -63,18 +63,31 @@ impl MpvIpcClient {
             file.write_all(line.as_bytes())
                 .map_err(|e| YoutubeError::Media(format!("Failed to write to MPV IPC: {e}")))?;
 
-            let reader = BufReader::new(file);
-            let mut resp_line = String::new();
-            reader
-                .take(MAX_IPC_LINE_BYTES)
-                .read_line(&mut resp_line)
-                .map_err(|e| {
-                    YoutubeError::Media(format!("Failed to read MPV IPC response: {e}"))
-                })?;
-
-            let val: Value = serde_json::from_str(&resp_line)
-                .map_err(|e| YoutubeError::Media(format!("Invalid MPV JSON response: {e}")))?;
-            Ok(val)
+            let mut reader = BufReader::new(file);
+            for _ in 0..32 {
+                let mut resp_line = String::new();
+                let n = (&mut reader)
+                    .take(MAX_IPC_LINE_BYTES)
+                    .read_line(&mut resp_line)
+                    .map_err(|e| {
+                        YoutubeError::Media(format!("Failed to read MPV IPC response: {e}"))
+                    })?;
+                if n == 0 {
+                    return Err(YoutubeError::Media(
+                        "MPV IPC pipe closed before response".to_string(),
+                    ));
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&resp_line) {
+                    // Skip unsolicited MPV event notifications (e.g. {"event":"property-change"})
+                    if val.get("event").is_some() && val.get("error").is_none() {
+                        continue;
+                    }
+                    return Ok(val);
+                }
+            }
+            Err(YoutubeError::Media(
+                "No command reply received from MPV IPC".to_string(),
+            ))
         }
 
         #[cfg(not(windows))]
@@ -91,18 +104,30 @@ impl MpvIpcClient {
                 .write_all(line.as_bytes())
                 .map_err(|e| YoutubeError::Media(format!("Failed to write to MPV IPC: {e}")))?;
 
-            let reader = BufReader::new(stream);
-            let mut resp_line = String::new();
-            reader
-                .take(MAX_IPC_LINE_BYTES)
-                .read_line(&mut resp_line)
-                .map_err(|e| {
-                    YoutubeError::Media(format!("Failed to read MPV IPC response: {e}"))
-                })?;
-
-            let val: Value = serde_json::from_str(&resp_line)
-                .map_err(|e| YoutubeError::Media(format!("Invalid MPV JSON response: {e}")))?;
-            Ok(val)
+            let mut reader = BufReader::new(stream);
+            for _ in 0..32 {
+                let mut resp_line = String::new();
+                let n = (&mut reader)
+                    .take(MAX_IPC_LINE_BYTES)
+                    .read_line(&mut resp_line)
+                    .map_err(|e| {
+                        YoutubeError::Media(format!("Failed to read MPV IPC response: {e}"))
+                    })?;
+                if n == 0 {
+                    return Err(YoutubeError::Media(
+                        "MPV IPC socket closed before response".to_string(),
+                    ));
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(&resp_line) {
+                    if val.get("event").is_some() && val.get("error").is_none() {
+                        continue;
+                    }
+                    return Ok(val);
+                }
+            }
+            Err(YoutubeError::Media(
+                "No command reply received from MPV IPC".to_string(),
+            ))
         }
     }
 

@@ -738,6 +738,11 @@ pub fn handle_library_action(
             title,
             description,
         } => {
+            {
+                let mut s = lock_state(state);
+                s.set_toast(format!("Renaming playlist to '{title}'..."), false);
+            }
+            ctx.request_repaint();
             let pid = playlist_id.clone();
             let t = title.clone();
             let d = description.clone();

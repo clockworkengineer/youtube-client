@@ -901,7 +901,7 @@ impl YoutubeClient {
                         published_at: published_at.to_string(),
                         thumbnail_url,
                         channel_title,
-                        playlist_item_id: None,
+                        playlist_item_id: item.id,
                     });
                 }
             }

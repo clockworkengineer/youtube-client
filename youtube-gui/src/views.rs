@@ -211,7 +211,8 @@ pub fn draw_video_card_in_playlist(
     playlist_context: Option<(&str, &str)>,
 ) {
     let _ = audio_tx;
-    ui.push_id(&video.id, |ui| {
+    let card_id = video.playlist_item_id.as_deref().unwrap_or(&video.id);
+    ui.push_id(card_id, |ui| {
         let texture =
             get_or_fetch_thumbnail(state, http_client, ctx, &video.id, &video.thumbnail_url);
         let (
@@ -250,6 +251,12 @@ pub fn draw_video_card_in_playlist(
 
         let _response = ui.group(|ui| {
             ui.horizontal(|ui| {
+                let reserved_right = if playlist_context.is_some() {
+                    440.0
+                } else {
+                    350.0
+                };
+                let max_title_width = (ui.available_width() - reserved_right - 125.0).max(140.0);
                 let left_response = ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         if let Some(tex) = &texture {
@@ -290,6 +297,7 @@ pub fn draw_video_card_in_playlist(
                     ui.add_space(15.0);
 
                     ui.vertical(|ui| {
+                        ui.set_max_width(max_title_width);
                         ui.label(
                             egui::RichText::new(&video.title)
                                 .size(15.0)
@@ -354,14 +362,24 @@ pub fn draw_video_card_in_playlist(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((pl_id, pl_title)) = playlist_context {
                         if let Some(ref item_id) = video.playlist_item_id {
-                            if ui
+                            let remove_resp = ui
                                 .button(
                                     egui::RichText::new("🗑 Remove")
                                         .color(egui::Color32::from_rgb(255, 130, 130)),
                                 )
-                                .on_hover_text(format!("Remove this video from '{pl_title}'"))
-                                .clicked()
-                            {
+                                .on_hover_text(format!("Remove this video from '{pl_title}'"));
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    egui::Id::new(("vid_remove_rect", item_id.as_str())),
+                                    remove_resp.rect,
+                                );
+                                d.insert_temp(
+                                    egui::Id::new(("vid_left_rect", item_id.as_str())),
+                                    left_response.response.rect,
+                                );
+                            });
+                            if remove_resp.clicked() {
                                 *action = PendingAction::RemoveFromPlaylist {
                                     playlist_id: pl_id.to_string(),
                                     playlist_title: pl_title.to_string(),
@@ -792,5 +810,188 @@ mod tests {
             Some(0.45)
         );
         assert_eq!(parse_progress_percentage("Starting..."), None);
+    }
+
+    #[test]
+    fn test_remove_video_from_playlist_button_renders_and_clicks() {
+        use std::collections::{HashMap, HashSet, VecDeque};
+        use std::sync::{Arc, Mutex, mpsc};
+
+        let tmp = std::env::temp_dir().join("yt_gui_playlist_item_remove_test");
+        let _ = std::fs::create_dir_all(&tmp);
+        let state = Arc::new(Mutex::new(AppState {
+            subscriptions: None,
+            new_videos: None,
+            cleared_video_ids: HashSet::new(),
+            watched_video_ids: HashSet::new(),
+            thumbnails: HashMap::new(),
+            thumbnail_lru: VecDeque::new(),
+            current_view: crate::types::View::Subscriptions,
+            view_history: Vec::new(),
+            logging_in: false,
+            login_error: None,
+            downloads: HashMap::new(),
+            download_metadata: HashMap::new(),
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: Vec::new(),
+            player_state: crate::types::PlayerState::default(),
+            playlists: None,
+            playlist_action_status: None,
+            downloads_dir: tmp.clone(),
+            log_file: tmp.join("test.log"),
+            cleared_videos_path: tmp.join("cleared.json"),
+            watched_videos_path: tmp.join("watched.json"),
+            playback_positions_path: tmp.join("positions.json"),
+            playback_positions: HashMap::new(),
+            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
+            quota_path: tmp.join("quota.json"),
+            mock_backend: None,
+            cached_backend: None,
+            toast: None,
+            sponsor_segments: HashMap::new(),
+            dearrow_titles: HashMap::new(),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
+            recent_searches: VecDeque::new(),
+            last_dismissed_video: None,
+            audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            queue_path: tmp.join("queue.json"),
+            bookmarks: youtube_client_lib::BookmarkStore::default(),
+            bookmarks_path: tmp.join("bookmarks.json"),
+            sleep_timer_deadline: None,
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: "dark".into(),
+            active_profile: "default".into(),
+            channel_speeds: HashMap::new(),
+            last_feed_refresh: None,
+            distraction_free_mode: false,
+            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+        }));
+        let http = youtube_client_lib::utils::default_http_client();
+        let (audio_tx, _audio_rx) = mpsc::channel();
+        let videos = Some(Ok(Arc::new(vec![Video {
+            id: "vid_abc12345".into(),
+            title: "Max Richter - On The Nature Of Daylight (Full Version)".into(),
+            description: String::new(),
+            published_at: "2026-01-15T00:00:00Z".into(),
+            thumbnail_url: String::new(),
+            channel_title: "MaxRichterVEVO".into(),
+            playlist_item_id: Some("UExfMTIzNDU2Nzg".into()),
+        }])));
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1050.0, 600.0),
+        ));
+
+        // Initial layout frame
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = render_playlist_videos_view(
+                        &state,
+                        &http,
+                        &audio_tx,
+                        ui,
+                        ctx,
+                        "PL_classical",
+                        "Classical",
+                        &videos,
+                    );
+                });
+            },
+        );
+
+        let remove_rect = ctx
+            .data_mut(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::new(("vid_remove_rect", "UExfMTIzNDU2Nzg")))
+            })
+            .expect("Remove button should render when playlist_item_id is Some");
+        let left_rect = ctx
+            .data_mut(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::new(("vid_left_rect", "UExfMTIzNDU2Nzg")))
+            })
+            .expect("Left card rect should be recorded");
+        assert!(
+            !left_rect.intersects(remove_rect),
+            "Left clickable area ({left_rect:?}) must not overlap Remove button ({remove_rect:?})"
+        );
+
+        let pos = remove_rect.center();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = render_playlist_videos_view(
+                        &state,
+                        &http,
+                        &audio_tx,
+                        ui,
+                        ctx,
+                        "PL_classical",
+                        "Classical",
+                        &videos,
+                    );
+                });
+            },
+        );
+
+        let mut emitted = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: screen,
+                events: vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    emitted = render_playlist_videos_view(
+                        &state,
+                        &http,
+                        &audio_tx,
+                        ui,
+                        ctx,
+                        "PL_classical",
+                        "Classical",
+                        &videos,
+                    );
+                });
+            },
+        );
+
+        assert_eq!(
+            emitted,
+            Some(PendingAction::RemoveFromPlaylist {
+                playlist_id: "PL_classical".into(),
+                playlist_title: "Classical".into(),
+                playlist_item_id: "UExfMTIzNDU2Nzg".into(),
+                video_id: "vid_abc12345".into(),
+            })
+        );
     }
 }

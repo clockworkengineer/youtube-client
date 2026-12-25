@@ -392,7 +392,18 @@ impl LocalProfileStore {
         data.playlists
             .iter()
             .find(|p| p.id == playlist_id)
-            .map(|p| p.items.clone())
+            .map(|p| {
+                p.items
+                    .iter()
+                    .cloned()
+                    .map(|mut v| {
+                        if v.playlist_item_id.is_none() {
+                            v.playlist_item_id = Some(format!("{playlist_id}::{}", v.id));
+                        }
+                        v
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

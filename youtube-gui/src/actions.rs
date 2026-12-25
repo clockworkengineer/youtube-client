@@ -107,6 +107,7 @@ pub fn spawn_client_action<F, Fut, T>(
                 | "add_to_playlist"
                 | "remove_from_playlist"
                 | "create_playlist"
+                | "update_playlist"
                 | "delete_playlist"
                 | "unsubscribe"
                 | "subscribe" => youtube_client_lib::costs::WRITE,
@@ -962,6 +963,11 @@ pub fn spawn_create_playlist(
 }
 
 pub fn spawn_delete_playlist(state: Arc<Mutex<AppState>>, ctx: egui::Context, playlist_id: String) {
+    {
+        let mut s = lock_state(&state);
+        s.set_toast("Deleting playlist...", false);
+    }
+    ctx.request_repaint();
     let pid_clone = playlist_id.clone();
     spawn_client_action(
         state,
@@ -1094,6 +1100,7 @@ pub fn spawn_add_to_playlist(
     playlist_title: String,
     video_id: String,
 ) {
+    let pid_clone = playlist_id.clone();
     spawn_client_action(
         state,
         ctx,
@@ -1107,7 +1114,28 @@ pub fn spawn_add_to_playlist(
         },
         move |res, s, ctx| {
             match &res {
-                Ok(msg) => s.set_toast(msg.clone(), false),
+                Ok(msg) => {
+                    if let Some(Ok(pls)) = &mut s.playlists {
+                        if let Some(found) =
+                            Arc::make_mut(pls).iter_mut().find(|p| p.id == pid_clone)
+                        {
+                            found.video_count += 1;
+                        }
+                    }
+                    for hist in &mut s.view_history {
+                        if let View::Playlists {
+                            playlists: Some(Ok(pls)),
+                        } = hist
+                        {
+                            if let Some(found) =
+                                Arc::make_mut(pls).iter_mut().find(|p| p.id == pid_clone)
+                            {
+                                found.video_count += 1;
+                            }
+                        }
+                    }
+                    s.set_toast(msg.clone(), false);
+                }
                 Err(err) => s.set_toast(err.clone(), true),
             }
             s.playlist_action_status = Some(res);
@@ -1124,6 +1152,11 @@ pub fn spawn_remove_from_playlist(
     playlist_item_id: String,
     video_id: String,
 ) {
+    {
+        let mut s = lock_state(&state);
+        s.set_toast(format!("Removing video from '{playlist_title}'..."), false);
+    }
+    ctx.request_repaint();
     let pid_clone = playlist_id.clone();
     let pitem_clone = playlist_item_id.clone();
     let vid_clone = video_id.clone();
@@ -1141,22 +1174,64 @@ pub fn spawn_remove_from_playlist(
         move |res, s, ctx| {
             match res {
                 Ok(msg) => {
-                    if let View::PlaylistVideos {
-                        playlist_id: current_id,
-                        videos: Some(Ok(list)),
-                        ..
-                    } = &mut s.current_view
-                    {
-                        if current_id == &pid_clone {
-                            Arc::make_mut(list).retain(|v| {
-                                v.playlist_item_id.as_deref() != Some(pitem_clone.as_str())
-                                    && v.id != vid_clone
-                            });
+                    let keep_item = |v: &Video| {
+                        if !pitem_clone.is_empty() && v.playlist_item_id.is_some() {
+                            v.playlist_item_id.as_deref() != Some(pitem_clone.as_str())
+                        } else {
+                            v.id != vid_clone
+                        }
+                    };
+                    match &mut s.current_view {
+                        View::PlaylistVideos {
+                            playlist_id: current_id,
+                            videos: Some(Ok(list)),
+                            ..
+                        } if current_id == &pid_clone => {
+                            Arc::make_mut(list).retain(keep_item);
+                        }
+                        View::VideoDetails {
+                            video: current_video,
+                            ..
+                        } if current_video.playlist_item_id.as_deref()
+                            == Some(pitem_clone.as_str()) =>
+                        {
+                            current_video.playlist_item_id = None;
+                        }
+                        _ => {}
+                    }
+                    for hist in &mut s.view_history {
+                        match hist {
+                            View::PlaylistVideos {
+                                playlist_id: hist_id,
+                                videos: Some(Ok(list)),
+                                ..
+                            } if hist_id == &pid_clone => {
+                                Arc::make_mut(list).retain(keep_item);
+                            }
+                            View::Playlists {
+                                playlists: Some(Ok(pls)),
+                            } => {
+                                if let Some(found) =
+                                    Arc::make_mut(pls).iter_mut().find(|p| p.id == pid_clone)
+                                {
+                                    found.video_count = found.video_count.saturating_sub(1);
+                                }
+                            }
+                            _ => {}
                         }
                     }
+                    if let Some(Ok(pls)) = &mut s.playlists {
+                        if let Some(found) =
+                            Arc::make_mut(pls).iter_mut().find(|p| p.id == pid_clone)
+                        {
+                            found.video_count = found.video_count.saturating_sub(1);
+                        }
+                    }
+                    s.playlist_action_status = Some(Ok(msg.clone()));
                     s.set_toast(msg, false);
                 }
                 Err(err) => {
+                    s.playlist_action_status = Some(Err(err.clone()));
                     s.set_toast(err, true);
                 }
             }

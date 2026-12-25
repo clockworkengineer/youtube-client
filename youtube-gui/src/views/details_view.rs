@@ -69,8 +69,23 @@ pub fn render_details_view(
     });
     ui.add_space(12.0);
 
-    let (download_status, playback_progress, sponsor_segments, dearrow_title, distraction_free) = {
+    let (
+        download_status,
+        playback_progress,
+        sponsor_segments,
+        dearrow_title,
+        distraction_free,
+        parent_playlist,
+    ) = {
         let s_lock = lock_state(state);
+        let parent_pl = s_lock.view_history.iter().rev().find_map(|v| match v {
+            crate::types::View::PlaylistVideos {
+                playlist_id,
+                playlist_title,
+                ..
+            } => Some((playlist_id.clone(), playlist_title.clone())),
+            _ => None,
+        });
         (
             s_lock
                 .downloads
@@ -85,6 +100,7 @@ pub fn render_details_view(
                 .unwrap_or_default(),
             s_lock.dearrow_titles.get(&video.id).cloned(),
             s_lock.distraction_free_mode,
+            parent_pl,
         )
     };
 
@@ -896,6 +912,26 @@ pub fn render_details_view(
                                     }
                                 }
                             });
+                    }
+                }
+
+                if let (Some((pl_id, pl_title)), Some(item_id)) =
+                    (&parent_playlist, &video.playlist_item_id)
+                {
+                    if ui
+                        .button(
+                            egui::RichText::new(format!("🗑 Remove from '{pl_title}'"))
+                                .color(egui::Color32::from_rgb(255, 130, 130)),
+                        )
+                        .on_hover_text(format!("Remove this video from playlist '{pl_title}'"))
+                        .clicked()
+                    {
+                        action = Some(PendingAction::RemoveFromPlaylist {
+                            playlist_id: pl_id.clone(),
+                            playlist_title: pl_title.clone(),
+                            playlist_item_id: item_id.clone(),
+                            video_id: video.id.clone(),
+                        });
                     }
                 }
 

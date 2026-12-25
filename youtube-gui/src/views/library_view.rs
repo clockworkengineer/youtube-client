@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use youtube_client_lib::utils::DownloadedItem;
 
-use crate::types::{AppState, PendingAction, lock_state};
+use crate::types::{ActiveBackend, AppState, PendingAction, lock_state};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub enum LibraryFilter {
@@ -36,12 +36,13 @@ pub fn render_library_view(
     view_state: &mut LibraryViewState,
 ) -> Option<PendingAction> {
     let mut action = None;
-    let (downloads_dir, playback_positions, all_items) = {
+    let (downloads_dir, playback_positions, all_items, active_player) = {
         let s = lock_state(state);
         (
             s.downloads_dir.clone(),
             s.playback_positions.clone(),
             s.library_items.clone(),
+            s.player_state.clone(),
         )
     };
     let total_bytes: u64 = all_items.iter().map(|i| i.size_bytes).sum();
@@ -340,38 +341,67 @@ pub fn render_library_view(
                                 });
                             }
 
-                            // Play / Resume
-                            let start_secs = item
-                                .video_id
-                                .as_ref()
-                                .and_then(|id| playback_positions.get(id))
-                                .map(|p| p.position_secs);
+                            // Play / Resume / Stop
+                            let item_vid =
+                                item.video_id.as_deref().unwrap_or(item.file_name.as_str());
+                            let is_this_active =
+                                active_player.matches_video(item_vid, &item.file_name);
+                            let is_this_audio_active = is_this_active
+                                && item.is_audio
+                                && active_player.active_backend == ActiveBackend::InternalAudio
+                                && active_player.is_audio_loaded();
+                            let is_this_video_active =
+                                is_this_active && !item.is_audio && active_player.is_video_active();
 
-                            let play_label = if let Some(secs) = start_secs {
-                                if secs > 2.0 {
-                                    let total = secs as u32;
-                                    format!("▶ Resume ({:02}:{:02})", total / 60, total % 60)
+                            if is_this_audio_active || is_this_video_active {
+                                let stop_label = if is_this_audio_active {
+                                    "⏹ Stop Audio"
                                 } else {
-                                    "▶ Play".to_string()
+                                    "⏹ Stop Video"
+                                };
+                                if ui
+                                    .button(
+                                        egui::RichText::new(stop_label)
+                                            .color(egui::Color32::from_rgb(255, 100, 100))
+                                            .strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::MpvQuit);
                                 }
                             } else {
-                                "▶ Play".to_string()
-                            };
+                                let start_secs = item
+                                    .video_id
+                                    .as_ref()
+                                    .and_then(|id| playback_positions.get(id))
+                                    .map(|p| p.position_secs);
 
-                            if ui
-                                .button(
-                                    egui::RichText::new(play_label)
-                                        .color(egui::Color32::from_rgb(100, 220, 100))
-                                        .strong(),
-                                )
-                                .clicked()
-                            {
-                                action = Some(PendingAction::PlayLocal {
-                                    path: item.path.clone(),
-                                    title: item.file_name.clone(),
-                                    video_id: item.video_id.clone(),
-                                    start_secs,
-                                });
+                                let play_label = if let Some(secs) = start_secs {
+                                    if secs > 2.0 {
+                                        let total = secs as u32;
+                                        format!("▶ Resume ({:02}:{:02})", total / 60, total % 60)
+                                    } else {
+                                        "▶ Play".to_string()
+                                    }
+                                } else {
+                                    "▶ Play".to_string()
+                                };
+
+                                if ui
+                                    .button(
+                                        egui::RichText::new(play_label)
+                                            .color(egui::Color32::from_rgb(100, 220, 100))
+                                            .strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::PlayLocal {
+                                        path: item.path.clone(),
+                                        title: item.file_name.clone(),
+                                        video_id: item.video_id.clone(),
+                                        start_secs,
+                                    });
+                                }
                             }
                         });
                     });

@@ -39,7 +39,7 @@ use youtube_client_lib::Video;
 use youtube_client_lib::utils::DownloadStatus;
 
 use crate::actions::fetch_thumbnail;
-use crate::types::{AppState, PendingAction, PlayerCommand, Thumbnail, lock_state};
+use crate::types::{ActiveBackend, AppState, PendingAction, PlayerCommand, Thumbnail, lock_state};
 
 /// Render a contextual `(?)` help badge that displays a plain-language tooltip on hover (Heuristic 10).
 pub fn help_badge(ui: &mut egui::Ui, tooltip: &str) {
@@ -210,24 +210,38 @@ pub fn draw_video_card_in_playlist(
     can_dismiss: bool,
     playlist_context: Option<(&str, &str)>,
 ) {
+    let _ = audio_tx;
     ui.push_id(&video.id, |ui| {
         let texture =
             get_or_fetch_thumbnail(state, http_client, ctx, &video.id, &video.thumbnail_url);
-        let (download_status, is_playing, is_buffering_this, playback_progress, is_watched) = {
+        let (
+            download_status,
+            is_audio_active_this,
+            is_buffering_this,
+            is_video_active_this,
+            playback_progress,
+            is_watched,
+        ) = {
             let s_lock = lock_state(state);
-            let is_this_video =
-                s_lock.player_state.current_video_id.as_deref() == Some(video.id.as_str())
-                    || s_lock.player_state.current_title == video.title;
-            let is_playing = s_lock.player_state.playing && is_this_video;
-            let is_buffering_this = s_lock.player_state.buffering && is_this_video;
+            let is_this_video = s_lock.player_state.matches_video(&video.id, &video.title);
+            let is_audio_backend =
+                s_lock.player_state.active_backend == ActiveBackend::InternalAudio;
+            let is_buffering_this =
+                is_this_video && is_audio_backend && s_lock.player_state.buffering;
+            let is_audio_active_this = is_this_video
+                && is_audio_backend
+                && !s_lock.player_state.buffering
+                && s_lock.player_state.is_audio_loaded();
+            let is_video_active_this = is_this_video && s_lock.player_state.is_video_active();
             (
                 s_lock
                     .downloads
                     .get(&video.id)
                     .cloned()
                     .unwrap_or(DownloadStatus::NotStarted),
-                is_playing,
+                is_audio_active_this,
                 is_buffering_this,
+                is_video_active_this,
                 s_lock.playback_positions.get(&video.id).cloned(),
                 s_lock.watched_video_ids.contains(&video.id),
             )
@@ -437,20 +451,20 @@ pub fn draw_video_card_in_playlist(
                                     .on_hover_text("Cancel audio stream buffering")
                                     .clicked()
                                 {
-                                    let _ = audio_tx.send(PlayerCommand::Stop);
+                                    *action = PendingAction::MpvQuit;
                                 }
                                 ui.spinner();
-                            } else if is_playing {
+                            } else if is_audio_active_this {
                                 if ui
                                     .button(
                                         egui::RichText::new("⏹ Stop Audio")
                                             .color(egui::Color32::from_rgb(255, 100, 100))
                                             .strong(),
                                     )
-                                    .on_hover_text("Stop audio playback")
+                                    .on_hover_text("Stop in-app audio playback")
                                     .clicked()
                                 {
-                                    let _ = audio_tx.send(PlayerCommand::Stop);
+                                    *action = PendingAction::MpvQuit;
                                 }
                             } else if ui
                                 .button("🎧 Listen")
@@ -462,6 +476,18 @@ pub fn draw_video_card_in_playlist(
                                     title: video.title.clone(),
                                     start_secs: playback_progress.as_ref().map(|p| p.position_secs),
                                 };
+                            }
+                            if is_video_active_this
+                                && ui
+                                    .button(
+                                        egui::RichText::new("⏹ Stop Video")
+                                            .color(egui::Color32::from_rgb(255, 100, 100))
+                                            .strong(),
+                                    )
+                                    .on_hover_text("Stop video playback and close media player")
+                                    .clicked()
+                            {
+                                *action = PendingAction::MpvQuit;
                             }
                         }
                         DownloadStatus::Downloading { progress } => {
@@ -497,16 +523,17 @@ pub fn draw_video_card_in_playlist(
                                 .unwrap_or(false);
 
                             if is_mp3 {
-                                if is_playing {
+                                if is_audio_active_this {
                                     if ui
                                         .button(
-                                            egui::RichText::new("⏹ Stop")
+                                            egui::RichText::new("⏹ Stop Audio")
                                                 .color(egui::Color32::from_rgb(255, 100, 100))
                                                 .strong(),
                                         )
+                                        .on_hover_text("Stop in-app audio playback")
                                         .clicked()
                                     {
-                                        let _ = audio_tx.send(PlayerCommand::Stop);
+                                        *action = PendingAction::MpvQuit;
                                     }
                                 } else {
                                     let resume_sec =
@@ -545,6 +572,30 @@ pub fn draw_video_card_in_playlist(
                                             };
                                         }
                                     }
+                                }
+                                if is_video_active_this
+                                    && ui
+                                        .button(
+                                            egui::RichText::new("⏹ Stop Video")
+                                                .color(egui::Color32::from_rgb(255, 100, 100))
+                                                .strong(),
+                                        )
+                                        .on_hover_text("Stop video playback and close media player")
+                                        .clicked()
+                                {
+                                    *action = PendingAction::MpvQuit;
+                                }
+                            } else if is_video_active_this {
+                                if ui
+                                    .button(
+                                        egui::RichText::new("⏹ Stop Video")
+                                            .color(egui::Color32::from_rgb(255, 100, 100))
+                                            .strong(),
+                                    )
+                                    .on_hover_text("Stop video playback and close media player")
+                                    .clicked()
+                                {
+                                    *action = PendingAction::MpvQuit;
                                 }
                             } else {
                                 let resume_sec =

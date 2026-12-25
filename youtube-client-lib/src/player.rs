@@ -30,6 +30,10 @@ pub struct PlayOptions {
     pub pip_mode: bool,
     /// Exit external player automatically when playback reaches EOF (e.g. VLC `--play-and-exit`).
     pub play_and_exit: bool,
+    /// Optional initial player volume (0.0 to 1.0, mapped to 0..100%).
+    pub volume: Option<f32>,
+    /// Optional initial playback speed multiplier (e.g. 1.0, 1.5).
+    pub speed: Option<f32>,
 }
 
 impl PlayOptions {
@@ -83,6 +87,18 @@ impl PlayOptions {
     /// Instruct the external player to exit automatically when playback finishes (e.g. VLC `--play-and-exit`).
     pub fn with_play_and_exit(mut self, play_and_exit: bool) -> Self {
         self.play_and_exit = play_and_exit;
+        self
+    }
+
+    /// Set initial player volume (0.0 to 1.0).
+    pub fn with_volume(mut self, volume: Option<f32>) -> Self {
+        self.volume = volume;
+        self
+    }
+
+    /// Set initial playback speed multiplier (0.25 to 3.0).
+    pub fn with_speed(mut self, speed: Option<f32>) -> Self {
+        self.speed = speed;
         self
     }
 }
@@ -238,9 +254,14 @@ pub trait MediaPlayer: Send + Sync {
 
 /// Apply standard MPV streaming, resume, title, IPC, and cookie flags to `cmd`.
 fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
-    cmd.arg("--no-terminal");
+    cmd.arg("--input-terminal=no");
+    cmd.arg("--msg-level=all=warn");
     cmd.arg("--force-window=immediate");
-    cmd.arg("--save-position-on-quit");
+    if opts.ipc_pipe.is_some() || opts.start_secs.is_some() {
+        cmd.arg("--no-resume-playback");
+    } else {
+        cmd.arg("--save-position-on-quit");
+    }
 
     if let Some(start) = opts.start_secs {
         if start > 1.0 {
@@ -250,6 +271,18 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
 
     if let Some(ref title) = opts.title {
         cmd.arg(format!("--force-media-title={title}"));
+    }
+
+    if let Some(vol) = opts.volume {
+        let vol_pct = (vol * 100.0).clamp(0.0, 100.0);
+        cmd.arg(format!("--volume={vol_pct:.0}"));
+    }
+
+    if let Some(spd) = opts.speed {
+        let clamped = spd.clamp(0.25, 3.0);
+        if (clamped - 1.0).abs() > 0.01 {
+            cmd.arg(format!("--speed={clamped:.2}"));
+        }
     }
 
     if let Some(ref pipe) = opts.ipc_pipe {
@@ -272,6 +305,9 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         || target_str.starts_with("edl://");
 
     if is_url {
+        // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
+        // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs.
+        cmd.arg("--ytdl-raw-options-append=format-sort=proto:m3u8");
         if let Some(ref cf) = opts.cookies_file {
             cmd.arg(format!(
                 "--ytdl-raw-options-append=cookies={}",
@@ -848,5 +884,51 @@ mod tests {
         assert_eq!(opts.start_secs, Some(42.5));
         assert_eq!(opts.title, Some("Test Video".to_string()));
         assert_eq!(opts.cookies_from_browser, Some("firefox".to_string()));
+    }
+
+    #[test]
+    fn test_apply_mpv_args_url_hls_and_ipc_flags() {
+        let opts = PlayOptions::new()
+            .with_ipc_pipe(r"\\.\pipe\mpv-ipc-test")
+            .with_title(Some("Playlist Track 1".to_string()))
+            .with_start_secs(Some(15.0))
+            .with_cookies_from_browser(Some("firefox".to_string()));
+
+        let mut cmd = Command::new("mpv");
+        apply_mpv_args(
+            &mut cmd,
+            OsStr::new("https://www.youtube.com/watch?v=CsioM3GaAAY"),
+            &opts,
+        );
+
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(args.contains(&"--input-terminal=no".to_string()));
+        assert!(args.contains(&"--msg-level=all=warn".to_string()));
+        assert!(!args.contains(&"--no-terminal".to_string()));
+        assert!(args.contains(&"--no-resume-playback".to_string()));
+        assert!(!args.contains(&"--save-position-on-quit".to_string()));
+        assert!(args.contains(&"--keep-open=yes".to_string()));
+        assert!(args.contains(&"--start=15.0".to_string()));
+        assert!(args.contains(&"--force-media-title=Playlist Track 1".to_string()));
+        assert!(args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string()));
+        assert!(
+            args.contains(&"--ytdl-raw-options-append=cookies-from-browser=firefox".to_string())
+        );
+
+        // Local file without IPC keeps --save-position-on-quit and omits ytdl URL flags
+        let mut local_cmd = Command::new("mpv");
+        apply_mpv_args(&mut local_cmd, OsStr::new("video.mp4"), &PlayOptions::new());
+        let local_args: Vec<String> = local_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(local_args.contains(&"--save-position-on-quit".to_string()));
+        assert!(
+            !local_args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string())
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! Manages the Rodio audio mixer thread loop, device output initialization,
 //! playback control commands, SponsorBlock auto-skip, and UI repaint triggers upon track completion.
 
-use crate::types::{AppState, PlayerCommand, lock_state};
+use crate::types::{ActiveBackend, AppState, PlayerCommand, lock_state};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use youtube_client_lib::utils::append_to_log;
@@ -30,9 +30,12 @@ fn ensure_audio_sink(
                 &format!("Failed to open default audio device: {e}"),
             );
             s.set_toast(format!("Could not open audio output device: {e}"), true);
-            s.player_state.playing = false;
-            s.player_state.buffering = false;
-            s.player_state.current_title.clear();
+            if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                s.player_state.active_backend = ActiveBackend::None;
+                s.player_state.playing = false;
+                s.player_state.buffering = false;
+                s.player_state.current_title.clear();
+            }
         }
     }
 }
@@ -62,8 +65,10 @@ fn start_decoded_source<R>(
             sink.append(source);
             sink.play();
             *has_active_track = true;
+            s.player_state.active_backend = ActiveBackend::InternalAudio;
             s.player_state.is_external_mpv = false;
             s.player_state.mpv_pipe_path = None;
+            s.player_state.external_child = None;
             s.player_state.current_title = title.clone();
             s.player_state.current_video_id = video_id;
             s.player_state.playing = true;
@@ -88,9 +93,12 @@ fn start_decoded_source<R>(
                 &format!("Failed to decode {source_desc}: {e}"),
             );
             s.set_toast(format!("Failed to decode audio stream: {e}"), true);
-            s.player_state.playing = false;
-            s.player_state.buffering = false;
-            s.player_state.current_title.clear();
+            if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                s.player_state.active_backend = ActiveBackend::None;
+                s.player_state.playing = false;
+                s.player_state.buffering = false;
+                s.player_state.current_title.clear();
+            }
         }
     }
 }
@@ -147,9 +155,14 @@ pub fn spawn_audio_worker(
                                             format!("Failed to open audio file: {e}"),
                                             true,
                                         );
-                                        s.player_state.playing = false;
-                                        s.player_state.buffering = false;
-                                        s.player_state.current_title.clear();
+                                        if s.player_state.active_backend
+                                            == ActiveBackend::InternalAudio
+                                        {
+                                            s.player_state.active_backend = ActiveBackend::None;
+                                            s.player_state.playing = false;
+                                            s.player_state.buffering = false;
+                                            s.player_state.current_title.clear();
+                                        }
                                     }
                                 }
                             }
@@ -158,15 +171,19 @@ pub fn spawn_audio_worker(
                             if let Some(sink) = &sink_opt {
                                 sink.pause();
                                 let mut s = lock_state(&state);
-                                s.player_state.playing = false;
-                                s.save_playback_positions();
+                                if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                                    s.player_state.playing = false;
+                                    s.save_playback_positions();
+                                }
                             }
                         }
                         PlayerCommand::Resume => {
                             if let Some(sink) = &sink_opt {
                                 sink.play();
                                 let mut s = lock_state(&state);
-                                s.player_state.playing = true;
+                                if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                                    s.player_state.playing = true;
+                                }
                             }
                         }
                         PlayerCommand::Stop => {
@@ -178,19 +195,24 @@ pub fn spawn_audio_worker(
                             if let Some(token) = s.audio_cancel_token.take() {
                                 token.cancel();
                             }
-                            s.player_state.playing = false;
-                            s.player_state.buffering = false;
-                            if let Some(vid) = s.player_state.current_video_id.take() {
-                                let pos = s.player_state.position_secs;
-                                let dur = s.player_state.duration_secs;
-                                let title = Some(s.player_state.current_title.clone());
-                                s.record_playback_progress(vid, pos, dur, title, None, None);
-                                s.save_playback_positions();
+                            // Only clear shared PlayerState if InternalAudio currently owns playback;
+                            // never clobber an active external MPV / VLC video session!
+                            if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                                s.player_state.active_backend = ActiveBackend::None;
+                                s.player_state.playing = false;
+                                s.player_state.buffering = false;
+                                if let Some(vid) = s.player_state.current_video_id.take() {
+                                    let pos = s.player_state.position_secs;
+                                    let dur = s.player_state.duration_secs;
+                                    let title = Some(s.player_state.current_title.clone());
+                                    s.record_playback_progress(vid, pos, dur, title, None, None);
+                                    s.save_playback_positions();
+                                }
+                                s.player_state.current_title.clear();
+                                s.player_state.position_secs = 0.0;
+                                s.player_state.duration_secs = 0.0;
+                                s.player_state.ab_loop = None;
                             }
-                            s.player_state.current_title.clear();
-                            s.player_state.position_secs = 0.0;
-                            s.player_state.duration_secs = 0.0;
-                            s.player_state.ab_loop = None;
                         }
                         PlayerCommand::SetVolume(vol) => {
                             if let Some(sink) = &sink_opt {
@@ -211,7 +233,9 @@ pub fn spawn_audio_worker(
                             if let Some(sink) = &sink_opt {
                                 let _ = sink.try_seek(dest);
                                 let mut s = lock_state(&state);
-                                s.player_state.position_secs = dest.as_secs_f32();
+                                if s.player_state.active_backend == ActiveBackend::InternalAudio {
+                                    s.player_state.position_secs = dest.as_secs_f32();
+                                }
                             }
                         }
                     }
@@ -225,7 +249,10 @@ pub fn spawn_audio_worker(
                             let mut auto_next = false;
                             {
                                 let mut s = lock_state(&state);
-                                if !s.player_state.buffering {
+                                if s.player_state.active_backend == ActiveBackend::InternalAudio
+                                    && !s.player_state.buffering
+                                {
+                                    s.player_state.active_backend = ActiveBackend::None;
                                     s.player_state.playing = false;
                                     if let Some(vid) = s.player_state.current_video_id.take() {
                                         s.playback_positions.remove(&vid);
@@ -268,7 +295,10 @@ pub fn spawn_audio_worker(
                         } else if has_active_track {
                             let pos = sink.get_pos().as_secs_f32();
                             let mut s = lock_state(&state);
-                            if s.player_state.playing && !s.player_state.buffering {
+                            if s.player_state.active_backend == ActiveBackend::InternalAudio
+                                && s.player_state.playing
+                                && !s.player_state.buffering
+                            {
                                 s.player_state.position_secs = pos;
                                 // A–B segment loop enforcement during in-app Rodio playback
                                 if let Some((a, b)) = s.player_state.ab_loop {

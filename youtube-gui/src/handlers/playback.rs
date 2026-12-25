@@ -5,7 +5,44 @@ use youtube_client_lib::download::{
 };
 use youtube_client_lib::utils::append_to_log;
 
-use crate::types::{AppState, PendingAction, PlayerCommand, lock_state};
+use crate::playback_controller::terminate_external_session;
+use crate::types::{ActiveBackend, AppState, PendingAction, PlayerCommand, lock_state};
+
+/// Stop any active external video player (MPV / VLC) before starting in-app Rodio audio.
+fn stop_external_before_audio(state: &Arc<Mutex<AppState>>) {
+    let (pipe_opt, child_opt) = {
+        let mut s = lock_state(state);
+        s.player_state.is_external_mpv = false;
+        (
+            s.player_state.mpv_pipe_path.take(),
+            s.player_state.external_child.take(),
+        )
+    };
+    terminate_external_session(pipe_opt, child_opt, false);
+}
+
+/// Silence any active in-app Rodio audio stream before starting external video playback.
+fn stop_audio_before_external_video(
+    state: &Arc<Mutex<AppState>>,
+    audio_tx: &Sender<PlayerCommand>,
+) {
+    let had_audio = {
+        let mut s = lock_state(state);
+        if let Some(token) = s.audio_cancel_token.take() {
+            token.cancel();
+        }
+        let was_audio = s.player_state.active_backend == ActiveBackend::InternalAudio;
+        if was_audio {
+            s.player_state.active_backend = ActiveBackend::None;
+            s.player_state.playing = false;
+            s.player_state.buffering = false;
+        }
+        was_audio
+    };
+    if had_audio {
+        let _ = audio_tx.send(PlayerCommand::Stop);
+    }
+}
 
 /// Handle media playback, streaming, and player launching actions (Single Responsibility Principle).
 pub fn handle_playback_action(
@@ -34,6 +71,13 @@ pub fn handle_playback_action(
                 .or_else(|| youtube_client_lib::utils::extract_video_id_from_path(path));
 
             if is_audio {
+                stop_external_before_audio(state);
+                {
+                    let mut s = lock_state(state);
+                    s.player_state.playback_generation =
+                        s.player_state.playback_generation.wrapping_add(1);
+                    s.player_state.active_backend = ActiveBackend::InternalAudio;
+                }
                 append_to_log(&log_file, "INFO", &format!("Playing local audio: {path:?}"));
                 let _ = audio_tx.send(PlayerCommand::Play {
                     path: path.clone(),
@@ -42,25 +86,122 @@ pub fn handle_playback_action(
                     start_secs: *start_secs,
                 });
             } else {
+                stop_audio_before_external_video(state, audio_tx);
                 append_to_log(&log_file, "INFO", &format!("Opening local video: {path:?}"));
-                let has_queue = {
-                    let s = lock_state(state);
-                    !s.queue.is_empty()
-                        || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off
+                let tracked_id = vid.clone().unwrap_or_else(|| title.clone());
+                let (existing_pipe, vol, speed) = {
+                    let mut s = lock_state(state);
+                    s.player_state.playback_generation =
+                        s.player_state.playback_generation.wrapping_add(1);
+                    let pipe = if s.player_state.active_backend == ActiveBackend::ExternalMpv {
+                        s.player_state.mpv_pipe_path.clone()
+                    } else {
+                        None
+                    };
+                    (pipe, s.player_state.volume, s.player_state.playback_speed)
                 };
+                if let Some(ref pipe) = existing_pipe {
+                    let ipc = youtube_client_lib::MpvIpcClient::new(pipe.clone());
+                    let path_str = path.to_string_lossy();
+                    let vol_pct = (vol as f64 * 100.0).clamp(0.0, 100.0);
+                    if ipc
+                        .replace_media(&path_str, Some(title), Some(vol_pct), Some(speed as f64))
+                        .is_ok()
+                    {
+                        let mut s = lock_state(state);
+                        s.player_state.active_backend = ActiveBackend::ExternalMpv;
+                        s.player_state.is_external_mpv = true;
+                        s.player_state.current_title = title.clone();
+                        s.player_state.current_video_id = Some(tracked_id.clone());
+                        s.player_state.playing = true;
+                        s.player_state.buffering = false;
+                        s.player_state.position_secs = start_secs.unwrap_or(0.0);
+                        s.player_state.duration_secs = 0.0;
+                        s.player_state.pending_mpv_seek = start_secs
+                            .filter(|&sec| sec > 1.0)
+                            .map(|sec| (tracked_id, sec as f64));
+                        ctx.request_repaint();
+                        return true;
+                    }
+                }
+
+                // Close any previous non-IPC or unresponsive external player before spawning a fresh one
+                let (old_pipe, old_child, has_queue) = {
+                    let mut s = lock_state(state);
+                    let has_q = !s.queue.is_empty()
+                        || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
+                    (
+                        s.player_state.mpv_pipe_path.take(),
+                        s.player_state.external_child.take(),
+                        has_q,
+                    )
+                };
+                terminate_external_session(old_pipe, old_child, false);
+
                 let registry = youtube_client_lib::PlayerRegistry::with_defaults();
-                let play_opts = youtube_client_lib::player::PlayOptions::new()
+                let is_mpv = registry.default_player().is_some_and(|p| {
+                    p.id() == "mpv" || p.display_name().to_lowercase().contains("mpv")
+                });
+                let ipc_pipe = if is_mpv {
+                    Some(youtube_client_lib::MpvIpcClient::generate_pipe_path(
+                        &format!("local-{tracked_id}-{}", std::process::id()),
+                    ))
+                } else {
+                    None
+                };
+
+                let mut play_opts = youtube_client_lib::player::PlayOptions::new()
                     .with_start_secs(*start_secs)
                     .with_title(Some(title.clone()))
                     .with_log_file(Some(log_file.clone()))
-                    .with_play_and_exit(has_queue);
+                    .with_play_and_exit(!is_mpv && has_queue)
+                    .with_volume(Some(vol))
+                    .with_speed(Some(speed));
+                if let Some(ref pipe) = ipc_pipe {
+                    play_opts = play_opts.with_ipc_pipe(pipe.clone());
+                }
+
                 match registry.launch_child(path.as_os_str(), &play_opts) {
-                    Ok(child) => {
-                        let tracked_id = vid.unwrap_or_else(|| title.clone());
+                    Ok(child) if ipc_pipe.is_some() => {
+                        let pipe = ipc_pipe.unwrap();
+                        let child_arc = Arc::new(Mutex::new(child));
+                        let expected_target = path.to_string_lossy().into_owned();
                         {
                             let mut s = lock_state(state);
+                            s.player_state.active_backend = ActiveBackend::ExternalMpv;
+                            s.player_state.is_external_mpv = true;
+                            s.player_state.mpv_pipe_path = Some(pipe.clone());
+                            s.player_state.external_child = Some(child_arc.clone());
+                            s.player_state.current_title = title.clone();
+                            s.player_state.current_video_id = Some(tracked_id.clone());
+                            s.player_state.playing = true;
+                            s.player_state.buffering = false;
+                            s.player_state.position_secs = start_secs.unwrap_or(0.0);
+                            s.player_state.duration_secs = 0.0;
+                            s.player_state.pending_mpv_seek = None;
+                        }
+                        ctx.request_repaint();
+                        spawn_mpv_ipc_sync_loop(
+                            state.clone(),
+                            audio_tx.clone(),
+                            ctx.clone(),
+                            child_arc,
+                            pipe,
+                            tracked_id,
+                            expected_target,
+                            title.clone(),
+                            None,
+                            None,
+                        );
+                    }
+                    Ok(child) => {
+                        let child_arc = Arc::new(Mutex::new(child));
+                        {
+                            let mut s = lock_state(state);
+                            s.player_state.active_backend = ActiveBackend::ExternalPlayer;
                             s.player_state.is_external_mpv = false;
                             s.player_state.mpv_pipe_path = None;
+                            s.player_state.external_child = Some(child_arc.clone());
                             s.player_state.current_title = title.clone();
                             s.player_state.current_video_id = Some(tracked_id.clone());
                             s.player_state.playing = true;
@@ -71,7 +212,7 @@ pub fn handle_playback_action(
                             state.clone(),
                             audio_tx.clone(),
                             ctx.clone(),
-                            child,
+                            child_arc,
                             tracked_id,
                         );
                     }
@@ -102,8 +243,24 @@ pub fn handle_playback_action(
             let vid = video_id.clone();
             let start = *start_secs;
 
-            {
+            stop_audio_before_external_video(state, audio_tx);
+            let my_gen = {
                 let mut s = lock_state(state);
+                s.player_state.playback_generation =
+                    s.player_state.playback_generation.wrapping_add(1);
+                let ch_speed = match &s.current_view {
+                    crate::types::View::ChannelVideos { channel_id, .. } => {
+                        s.channel_speeds.get(channel_id).copied()
+                    }
+                    crate::types::View::VideoDetails {
+                        details: Some(Ok(d)),
+                        ..
+                    } if d.id == vid => s.channel_speeds.get(&d.channel_id).copied(),
+                    _ => None,
+                };
+                if let Some(sp) = ch_speed {
+                    s.player_state.playback_speed = sp;
+                }
                 s.set_toast(
                     if pip_mode {
                         "Opening floating Picture-in-Picture window..."
@@ -112,7 +269,8 @@ pub fn handle_playback_action(
                     },
                     false,
                 );
-            }
+                s.player_state.playback_generation
+            };
 
             tokio::spawn(async move {
                 if !youtube_client_lib::utils::is_valid_video_id(&vid) {
@@ -151,14 +309,23 @@ pub fn handle_playback_action(
                             Some(video.thumbnail_url.clone()),
                         ),
                         _ => {
+                            let queued = s.queue.current().filter(|q| q.video_id == vid);
                             let existing = s.playback_positions.get(&vid);
                             (
                                 existing.map(|p| p.duration_secs as f64).unwrap_or(0.0),
-                                existing
-                                    .and_then(|p| p.title.clone())
+                                queued
+                                    .map(|q| q.title.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .or_else(|| existing.and_then(|p| p.title.clone()))
                                     .unwrap_or_else(|| format!("YouTube Video ({vid})")),
-                                existing.and_then(|p| p.channel_title.clone()),
-                                existing.and_then(|p| p.thumbnail_url.clone()),
+                                queued
+                                    .map(|q| q.channel_title.clone())
+                                    .filter(|c| !c.trim().is_empty())
+                                    .or_else(|| existing.and_then(|p| p.channel_title.clone())),
+                                queued
+                                    .map(|q| q.thumbnail_url.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .or_else(|| existing.and_then(|p| p.thumbnail_url.clone())),
                             )
                         }
                     };
@@ -179,95 +346,117 @@ pub fn handle_playback_action(
                     p.id() == "mpv" || p.display_name().to_lowercase().contains("mpv")
                 });
 
-                let mut target_uri = browser_url.clone();
+                // Always pass the direct YouTube watch URL to MPV so `ytdl_hook` resolves the stream;
+                // SponsorBlock segments are skipped dynamically over MPV IPC during playback.
+                let target_uri = if is_mpv {
+                    base_url.clone()
+                } else {
+                    browser_url.clone()
+                };
 
-                if sb_enabled {
-                    let segments = if let Some(segs) = cached_segments {
-                        segs
-                    } else {
-                        let http = youtube_client_lib::utils::default_http_client();
-                        let cat_refs: Option<Vec<&str>> = config
-                            .sponsorblock_categories
-                            .as_ref()
-                            .map(|v| v.iter().map(|s| s.as_str()).collect());
-                        let fetched = youtube_client_lib::sponsorblock::fetch_skip_segments(
-                            &http,
-                            &vid,
-                            cat_refs.as_deref(),
-                        )
-                        .await
-                        .unwrap_or_default();
-                        if !fetched.is_empty() {
-                            let mut s = lock_state(&state_clone);
-                            s.sponsor_segments.insert(vid.clone(), fetched.clone());
-                        }
-                        fetched
-                    };
-
-                    if !segments.is_empty() && is_mpv {
-                        let effective_dur = if known_dur > 0.0 {
-                            known_dur
-                        } else {
-                            segments
-                                .iter()
-                                .map(|seg| seg.end_secs)
-                                .fold(0.0_f64, f64::max)
-                                + 3600.0
-                        };
-                        if let Some(edl) = youtube_client_lib::sponsorblock::build_mpv_edl(
-                            &base_url,
-                            effective_dur,
-                            &segments,
-                        ) {
-                            append_to_log(
-                                &log_file,
-                                "INFO",
-                                &format!(
-                                    "SponsorBlock active: launching MPV with EDL ({} segments)",
-                                    segments.len()
-                                ),
-                            );
-                            target_uri = edl;
-                        }
+                if sb_enabled && cached_segments.is_none() {
+                    let http = youtube_client_lib::utils::default_http_client();
+                    let cat_refs: Option<Vec<&str>> = config
+                        .sponsorblock_categories
+                        .as_ref()
+                        .map(|v| v.iter().map(|s| s.as_str()).collect());
+                    let fetched = youtube_client_lib::sponsorblock::fetch_skip_segments(
+                        &http,
+                        &vid,
+                        cat_refs.as_deref(),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    if !fetched.is_empty() {
+                        append_to_log(
+                            &log_file,
+                            "INFO",
+                            &format!(
+                                "SponsorBlock loaded {} skip segment(s) for {vid}",
+                                fetched.len()
+                            ),
+                        );
+                        let mut s = lock_state(&state_clone);
+                        s.sponsor_segments.insert(vid.clone(), fetched);
                     }
                 }
 
-                // Reuse existing live MPV window via IPC if already running!
-                let existing_pipe = {
+                // Abort if Stop or a newer playback command was issued while awaiting SponsorBlock
+                let (existing_pipe, vol, speed) = {
                     let s = lock_state(&state_clone);
-                    if s.player_state.is_external_mpv {
+                    if s.player_state.playback_generation != my_gen {
+                        return;
+                    }
+                    let pipe = if s.player_state.active_backend == ActiveBackend::ExternalMpv {
                         s.player_state.mpv_pipe_path.clone()
                     } else {
                         None
-                    }
+                    };
+                    (pipe, s.player_state.volume, s.player_state.playback_speed)
                 };
+
+                // Reuse existing live MPV window via single-connection batched IPC if already running!
                 if is_mpv && !pip_mode {
                     if let Some(ref pipe) = existing_pipe {
                         let ipc = youtube_client_lib::MpvIpcClient::new(pipe.clone());
-                        if ipc.loadfile(&target_uri, "replace").is_ok() {
-                            let _ = ipc.set_pause(false);
+                        let vol_pct = (vol as f64 * 100.0).clamp(0.0, 100.0);
+                        if ipc
+                            .replace_media(
+                                &target_uri,
+                                Some(&video_title),
+                                Some(vol_pct),
+                                Some(speed as f64),
+                            )
+                            .is_ok()
+                        {
+                            append_to_log(
+                                &log_file,
+                                "INFO",
+                                &format!("Loaded next stream in running MPV via IPC: {target_uri}"),
+                            );
                             let mut s = lock_state(&state_clone);
-                            s.player_state.current_title = video_title.clone();
-                            s.player_state.current_video_id = Some(vid.clone());
-                            s.player_state.playing = true;
-                            s.player_state.position_secs = start.unwrap_or(0.0);
-                            s.player_state.duration_secs = known_dur as f32;
-                            s.set_toast(format!("Now playing in MPV: {video_title}"), false);
-                            ctx_clone.request_repaint();
+                            if s.player_state.playback_generation == my_gen {
+                                s.player_state.active_backend = ActiveBackend::ExternalMpv;
+                                s.player_state.is_external_mpv = true;
+                                s.player_state.current_title = video_title.clone();
+                                s.player_state.current_video_id = Some(vid.clone());
+                                s.player_state.playing = true;
+                                s.player_state.position_secs = start.unwrap_or(0.0);
+                                s.player_state.duration_secs = known_dur as f32;
+                                s.player_state.pending_mpv_seek = start
+                                    .filter(|&sec| sec > 1.0)
+                                    .map(|sec| (vid.clone(), sec as f64));
+                                s.set_toast(format!("Now playing in MPV: {video_title}"), false);
+                                ctx_clone.request_repaint();
+                            }
                             return;
                         }
                     }
                 }
 
-                let has_more_in_queue = {
-                    let s = lock_state(&state_clone);
-                    !s.queue.is_empty()
-                        || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off
+                // Close any stale/unresponsive external player process before launching a new window
+                let (old_pipe, old_child, has_more_in_queue) = {
+                    let mut s = lock_state(&state_clone);
+                    if s.player_state.playback_generation != my_gen {
+                        return;
+                    }
+                    let has_q = !s.queue.is_empty()
+                        || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
+                    if pip_mode {
+                        (None, None, has_q)
+                    } else {
+                        (
+                            s.player_state.mpv_pipe_path.take(),
+                            s.player_state.external_child.take(),
+                            has_q,
+                        )
+                    }
                 };
+                terminate_external_session(old_pipe, old_child, false);
 
                 let ipc_pipe = if is_mpv {
                     Some(youtube_client_lib::MpvIpcClient::generate_pipe_path(
-                        &format!("{vid}-{}", std::process::id()),
+                        &format!("{vid}-{}-{my_gen}", std::process::id()),
                     ))
                 } else {
                     None
@@ -285,6 +474,8 @@ pub fn handle_playback_action(
                     .with_log_file(Some(log_file.clone()))
                     .with_pip_mode(pip_mode)
                     .with_play_and_exit(!is_mpv && has_more_in_queue)
+                    .with_volume(Some(vol))
+                    .with_speed(Some(speed))
                     .with_cookies_file(youtube_client_lib::config::resolve_cookies_file(None))
                     .with_cookies_from_browser(
                         youtube_client_lib::config::resolve_cookies_from_browser(None),
@@ -304,26 +495,41 @@ pub fn handle_playback_action(
                         s.set_toast("Media player not found; opening in browser", true);
                         let _ = open::that(&browser_url);
                     }
-                    Ok(_child) if ipc_pipe.is_some() => {
+                    Ok(child) if ipc_pipe.is_some() => {
                         let pipe = ipc_pipe.unwrap();
-                        {
+                        let child_arc = Arc::new(Mutex::new(child));
+                        let aborted = {
                             let mut s = lock_state(&state_clone);
-                            s.player_state.is_external_mpv = true;
-                            s.player_state.mpv_pipe_path = Some(pipe.clone());
-                            s.player_state.current_title = video_title.clone();
-                            s.player_state.current_video_id = Some(vid.clone());
-                            s.player_state.playing = true;
-                            s.player_state.buffering = false;
-                            s.player_state.position_secs = start.unwrap_or(0.0);
-                            s.player_state.duration_secs = known_dur as f32;
+                            if s.player_state.playback_generation != my_gen {
+                                true
+                            } else {
+                                s.player_state.active_backend = ActiveBackend::ExternalMpv;
+                                s.player_state.is_external_mpv = true;
+                                s.player_state.mpv_pipe_path = Some(pipe.clone());
+                                s.player_state.external_child = Some(child_arc.clone());
+                                s.player_state.current_title = video_title.clone();
+                                s.player_state.current_video_id = Some(vid.clone());
+                                s.player_state.playing = true;
+                                s.player_state.buffering = false;
+                                s.player_state.position_secs = start.unwrap_or(0.0);
+                                s.player_state.duration_secs = known_dur as f32;
+                                s.player_state.pending_mpv_seek = None;
+                                false
+                            }
+                        };
+                        if aborted {
+                            terminate_external_session(Some(pipe), Some(child_arc), false);
+                            return;
                         }
                         ctx_clone.request_repaint();
                         spawn_mpv_ipc_sync_loop(
                             state_clone,
                             audio_tx_clone,
                             ctx_clone,
+                            child_arc,
                             pipe,
                             vid,
+                            target_uri,
                             video_title,
                             channel_title,
                             thumb_url,
@@ -331,23 +537,35 @@ pub fn handle_playback_action(
                     }
                     Ok(child) => {
                         // Non-IPC external player (e.g. VLC, IINA): track process exit to auto-advance queue!
-                        {
+                        let child_arc = Arc::new(Mutex::new(child));
+                        let aborted = {
                             let mut s = lock_state(&state_clone);
-                            s.player_state.is_external_mpv = false;
-                            s.player_state.mpv_pipe_path = None;
-                            s.player_state.current_title = video_title.clone();
-                            s.player_state.current_video_id = Some(vid.clone());
-                            s.player_state.playing = true;
-                            s.player_state.buffering = false;
-                            s.player_state.position_secs = start.unwrap_or(0.0);
-                            s.player_state.duration_secs = known_dur as f32;
+                            if s.player_state.playback_generation != my_gen {
+                                true
+                            } else {
+                                s.player_state.active_backend = ActiveBackend::ExternalPlayer;
+                                s.player_state.is_external_mpv = false;
+                                s.player_state.mpv_pipe_path = None;
+                                s.player_state.external_child = Some(child_arc.clone());
+                                s.player_state.current_title = video_title.clone();
+                                s.player_state.current_video_id = Some(vid.clone());
+                                s.player_state.playing = true;
+                                s.player_state.buffering = false;
+                                s.player_state.position_secs = start.unwrap_or(0.0);
+                                s.player_state.duration_secs = known_dur as f32;
+                                false
+                            }
+                        };
+                        if aborted {
+                            terminate_external_session(None, Some(child_arc), false);
+                            return;
                         }
                         ctx_clone.request_repaint();
                         spawn_external_player_exit_watcher(
                             state_clone,
                             audio_tx_clone,
                             ctx_clone,
-                            child,
+                            child_arc,
                             vid,
                         );
                     }
@@ -367,14 +585,19 @@ pub fn handle_playback_action(
             let t = title.clone();
             let start = *start_secs;
 
+            stop_external_before_audio(state);
             let cancel_token = tokio_util::sync::CancellationToken::new();
             let (log_file, chan_speed_opt) = {
                 let mut s = lock_state(state);
+                s.player_state.playback_generation =
+                    s.player_state.playback_generation.wrapping_add(1);
                 if let Some(old_token) = s.audio_cancel_token.take() {
                     old_token.cancel();
                 }
                 s.audio_cancel_token = Some(cancel_token.clone());
                 s.set_toast(format!("Buffering audio: {title}..."), false);
+                s.player_state.active_backend = ActiveBackend::InternalAudio;
+                s.player_state.is_external_mpv = false;
                 s.player_state.current_title = format!("Buffering: {title}...");
                 s.player_state.current_video_id = Some(vid.clone());
                 s.player_state.playing = false;
@@ -586,10 +809,24 @@ pub fn handle_playback_action(
             if videos.is_empty() {
                 return true;
             }
-            let first_to_play = {
+            let (first_to_play, stale_mpv_pipe, stale_child, stop_rodio) = {
                 let mut s = lock_state(state);
+                let mut mpv_to_quit = None;
+                let mut child_to_kill = None;
+                let mut should_stop_rodio = false;
                 if *replace_queue {
                     s.queue.clear();
+                    s.player_state.mpv_stream_failures = 0;
+                    if *is_audio && s.player_state.is_video_active() {
+                        s.player_state.active_backend = ActiveBackend::None;
+                        s.player_state.is_external_mpv = false;
+                        mpv_to_quit = s.player_state.mpv_pipe_path.take();
+                        child_to_kill = s.player_state.external_child.take();
+                    } else if !*is_audio
+                        && s.player_state.active_backend == ActiveBackend::InternalAudio
+                    {
+                        should_stop_rodio = s.player_state.playing || s.player_state.buffering;
+                    }
                 }
                 for v in videos {
                     let local_path = match s.downloads.get(&v.id) {
@@ -633,8 +870,12 @@ pub fn handle_playback_action(
                     None
                 };
                 s.save_queue();
-                res
+                (res, mpv_to_quit, child_to_kill, should_stop_rodio)
             };
+            if stop_rodio {
+                stop_audio_before_external_video(state, audio_tx);
+            }
+            terminate_external_session(stale_mpv_pipe, stale_child, false);
             if let Some(first) = first_to_play {
                 play_queue_item(first, state, audio_tx, ctx);
             }
@@ -924,17 +1165,37 @@ fn spawn_external_player_exit_watcher(
     state: Arc<Mutex<AppState>>,
     audio_tx: Sender<PlayerCommand>,
     ctx: egui::Context,
-    mut child: std::process::Child,
+    child_arc: Arc<Mutex<std::process::Child>>,
     video_id: String,
 ) {
     tokio::spawn(async move {
-        let wait_res = tokio::task::spawn_blocking(move || child.wait()).await;
-        let exited_ok = matches!(wait_res, Ok(Ok(status)) if status.success());
+        let status_opt = loop {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            let still_tracked = {
+                let s = lock_state(&state);
+                s.player_state.active_backend == ActiveBackend::ExternalPlayer
+                    && s.player_state.current_video_id.as_deref() == Some(video_id.as_str())
+            };
+            if !still_tracked {
+                return;
+            }
+            let polled = child_arc.lock().ok().and_then(|mut c| match c.try_wait() {
+                Ok(Some(st)) => Some(Some(st)),
+                Ok(None) => None,
+                Err(_) => Some(None),
+            });
+            if let Some(done) = polled {
+                break done;
+            }
+        };
+        let exited_ok = status_opt.is_some_and(|status| status.success());
         let should_advance = {
             let mut s = lock_state(&state);
-            if s.player_state.current_video_id.as_deref() == Some(video_id.as_str())
-                && !s.player_state.is_external_mpv
+            if s.player_state.active_backend == ActiveBackend::ExternalPlayer
+                && s.player_state.current_video_id.as_deref() == Some(video_id.as_str())
             {
+                s.player_state.active_backend = ActiveBackend::None;
+                s.player_state.external_child = None;
                 s.player_state.playing = false;
                 s.player_state.current_title.clear();
                 s.player_state.current_video_id = None;
@@ -954,42 +1215,139 @@ fn spawn_external_player_exit_watcher(
     });
 }
 
-/// Background polling loop that syncs playback progress, pause state, and auto-next from a live MPV IPC pipe.
+/// Clean up `PlayerState` when an MPV process terminates, auto-advancing the queue if MPV
+/// reached the end of the track or exited with a stream-load error on a queued playlist video.
+fn handle_mpv_process_exit(
+    state: &Arc<Mutex<AppState>>,
+    audio_tx: &Sender<PlayerCommand>,
+    ctx: &egui::Context,
+    pipe_path: &str,
+    exit_status: Option<std::process::ExitStatus>,
+) {
+    let exited_with_error = exit_status.is_some_and(|st| !st.success());
+    let mut dispatch_next = false;
+    {
+        let mut s = lock_state(state);
+        if s.player_state.mpv_pipe_path.as_deref() == Some(pipe_path) {
+            let pos = s.player_state.position_secs;
+            let dur = s.player_state.duration_secs;
+            let reached_end = dur > 0.0 && pos >= dur - 8.0;
+            let has_next =
+                !s.queue.is_empty() || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
+            let failed_title = if s.player_state.current_title.is_empty() {
+                "video".to_string()
+            } else {
+                s.player_state.current_title.clone()
+            };
+            let log_file = s.log_file.clone();
+
+            s.save_playback_positions();
+            s.player_state.active_backend = ActiveBackend::None;
+            s.player_state.is_external_mpv = false;
+            s.player_state.mpv_pipe_path = None;
+            s.player_state.external_child = None;
+            s.player_state.playing = false;
+            s.player_state.current_title.clear();
+            s.player_state.current_video_id = None;
+            s.player_state.position_secs = 0.0;
+            s.player_state.duration_secs = 0.0;
+            s.player_state.pending_mpv_seek = None;
+
+            if reached_end && has_next {
+                s.player_state.mpv_stream_failures = 0;
+                dispatch_next = true;
+            } else if exited_with_error {
+                s.player_state.mpv_stream_failures += 1;
+                if has_next && s.player_state.mpv_stream_failures < 3 {
+                    append_to_log(
+                        &log_file,
+                        "WARN",
+                        &format!(
+                            "MPV failed to load '{failed_title}' (status: {exit_status:?}); skipping to next item in queue"
+                        ),
+                    );
+                    s.set_toast(
+                        format!("Failed to play '{failed_title}'; skipping to next in queue..."),
+                        true,
+                    );
+                    dispatch_next = true;
+                } else {
+                    s.player_state.mpv_stream_failures = 0;
+                    append_to_log(
+                        &log_file,
+                        "ERROR",
+                        &format!(
+                            "MPV failed to open stream '{failed_title}' (status: {exit_status:?})"
+                        ),
+                    );
+                    s.set_toast(
+                        format!("MPV failed to play '{failed_title}' (check youtube-client.log)"),
+                        true,
+                    );
+                }
+            } else {
+                s.player_state.mpv_stream_failures = 0;
+            }
+            ctx.request_repaint();
+        }
+    }
+    if dispatch_next {
+        handle_playback_action(&PendingAction::PlayNextInQueue, state, audio_tx, ctx);
+    }
+}
+
+/// Check whether a tracked child process has exited (`Some(Some(status))` on exit,
+/// `Some(None)` on OS handle error, or `None` when the child process is still running).
+fn poll_child_exit(
+    child_arc: &Arc<Mutex<std::process::Child>>,
+) -> Option<Option<std::process::ExitStatus>> {
+    match child_arc.lock() {
+        Ok(mut child) => match child.try_wait() {
+            Ok(Some(status)) => Some(Some(status)),
+            Ok(None) => None,
+            Err(_) => Some(None),
+        },
+        Err(_) => Some(None),
+    }
+}
+
+/// Background polling loop that syncs playback progress, pause state, SponsorBlock auto-skip,
+/// and auto-next from a live MPV IPC pipe. Never tears down GUI transport controls while the
+/// MPV OS process is still running.
 #[allow(clippy::too_many_arguments)]
 fn spawn_mpv_ipc_sync_loop(
     state: Arc<Mutex<AppState>>,
     audio_tx: Sender<PlayerCommand>,
     ctx: egui::Context,
+    child_arc: Arc<Mutex<std::process::Child>>,
     pipe_path: String,
     video_id: String,
+    initial_target: String,
     title: String,
     channel_title: Option<String>,
     thumbnail_url: Option<String>,
 ) {
     tokio::spawn(async move {
         let ipc = youtube_client_lib::MpvIpcClient::new(pipe_path.clone());
-        let mut connected_once = false;
-        let mut failed_polls = 0u32;
         let mut last_save = std::time::Instant::now();
-        let mut eof_dispatched_for_vid: Option<String> = None;
+        let mut eof_dispatched = false;
 
-        // Give MPV up to ~10 seconds to create the IPC pipe on initial launch
-        for _ in 0..20 {
+        // Wait for MPV to finish script initialization and open its IPC server,
+        // exiting early only if another session replaced this pipe or the MPV process exited.
+        loop {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            if ipc.get_time_pos().is_ok() {
-                connected_once = true;
-                break;
-            }
-            // Stop waiting if another player session replaced this pipe
             let still_active = lock_state(&state).player_state.mpv_pipe_path.as_deref()
                 == Some(pipe_path.as_str());
             if !still_active {
                 return;
             }
-        }
-
-        if !connected_once {
-            return;
+            if let Some(exit_opt) = poll_child_exit(&child_arc) {
+                handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
+                return;
+            }
+            if ipc.poll_snapshot().is_ok() {
+                break;
+            }
         }
 
         loop {
@@ -1001,59 +1359,134 @@ fn spawn_mpv_ipc_sync_loop(
                 return;
             }
 
-            match ipc.get_time_pos() {
-                Ok(pos_opt) => {
-                    failed_polls = 0;
-                    let dur_opt = ipc.get_duration().ok().flatten();
-                    let paused_opt = ipc.get_pause().ok().flatten();
-                    let eof = ipc.get_eof_reached().ok().flatten().unwrap_or(false);
+            if let Some(exit_opt) = poll_child_exit(&child_arc) {
+                handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
+                return;
+            }
 
-                    let mut s = lock_state(&state);
-                    if let Some(pos) = pos_opt {
-                        s.player_state.position_secs = pos as f32;
-                    }
-                    if let Some(dur) = dur_opt {
-                        s.player_state.duration_secs = dur as f32;
-                    }
-                    if let Some(paused) = paused_opt {
-                        s.player_state.playing = !paused;
-                    }
+            match ipc.poll_snapshot() {
+                Ok(snap) => {
+                    let pos_opt = snap.time_pos;
+                    let dur_opt = snap.duration;
+                    let paused_opt = snap.paused;
+                    let eof = snap.eof_reached.unwrap_or(false);
+                    let mpv_path = snap.path;
 
-                    let pos = s.player_state.position_secs;
-                    let dur = s.player_state.duration_secs;
-                    let active_vid = s
+                    let active_vid = lock_state(&state)
                         .player_state
                         .current_video_id
                         .clone()
                         .unwrap_or_else(|| video_id.clone());
 
-                    s.record_playback_progress(
-                        active_vid.clone(),
-                        pos,
-                        dur,
-                        Some(title.clone()),
-                        channel_title.clone(),
-                        thumbnail_url.clone(),
-                    );
-                    if pos > 5.0 && last_save.elapsed() > std::time::Duration::from_secs(3) {
-                        last_save = std::time::Instant::now();
-                        s.save_playback_positions();
+                    // Ignore transient property reads from the outgoing track while `loadfile` is switching media
+                    if let Some(ref loaded_path) = mpv_path {
+                        let matches_initial =
+                            active_vid == video_id && loaded_path == &initial_target;
+                        if !matches_initial && !loaded_path.contains(&active_vid) {
+                            continue;
+                        }
                     }
 
-                    if !eof && eof_dispatched_for_vid.as_deref() != Some(active_vid.as_str()) {
-                        eof_dispatched_for_vid = None;
-                    }
-
+                    let mut pending_seek_target: Option<f64> = None;
+                    let mut sb_seek_target: Option<f64> = None;
                     let mut dispatch_next = false;
-                    if eof
-                        && eof_dispatched_for_vid.as_deref() != Some(active_vid.as_str())
-                        && (!s.queue.is_empty()
-                            || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off)
+
                     {
-                        eof_dispatched_for_vid = Some(active_vid);
-                        dispatch_next = true;
+                        let mut s = lock_state(&state);
+                        if let Some(mut pos) = pos_opt {
+                            s.player_state.mpv_stream_failures = 0;
+                            if let Some((ref seek_vid, target_sec)) =
+                                s.player_state.pending_mpv_seek
+                            {
+                                if seek_vid == &active_vid {
+                                    pending_seek_target = Some(target_sec);
+                                    pos = target_sec;
+                                }
+                            }
+                            if pending_seek_target.is_some() {
+                                s.player_state.pending_mpv_seek = None;
+                            }
+                            s.player_state.position_secs = pos as f32;
+                        }
+                        if let Some(dur) = dur_opt {
+                            s.player_state.duration_secs = dur as f32;
+                        }
+                        if let Some(paused) = paused_opt {
+                            s.player_state.playing = !paused;
+                        }
+
+                        // Live SponsorBlock auto-skip over MPV IPC
+                        if pos_opt.is_some() && !eof && pending_seek_target.is_none() {
+                            let cur_pos = s.player_state.position_secs as f64;
+                            let sb_hit = s.sponsor_segments.get(&active_vid).and_then(|segs| {
+                                segs.iter()
+                                    .find(|seg| {
+                                        cur_pos >= seg.start_secs
+                                            && cur_pos < (seg.end_secs - 0.5)
+                                            && seg.end_secs > seg.start_secs
+                                    })
+                                    .map(|seg| {
+                                        (seg.category.display_name().to_string(), seg.end_secs)
+                                    })
+                            });
+                            if let Some((cat_name, end_secs)) = sb_hit {
+                                s.player_state.position_secs = end_secs as f32;
+                                sb_seek_target = Some(end_secs);
+                                s.set_toast(format!("🛡 SponsorBlock skipped {cat_name}"), false);
+                            }
+                        }
+
+                        let pos = s.player_state.position_secs;
+                        let dur = s.player_state.duration_secs;
+                        let cur_title = if !s.player_state.current_title.is_empty() {
+                            Some(s.player_state.current_title.clone())
+                        } else {
+                            Some(title.clone())
+                        };
+                        let (cur_channel, cur_thumb) = if let Some(q) =
+                            s.queue.current().filter(|q| q.video_id == active_vid)
+                        {
+                            (
+                                Some(q.channel_title.clone()).filter(|c| !c.is_empty()),
+                                Some(q.thumbnail_url.clone()).filter(|t| !t.is_empty()),
+                            )
+                        } else if active_vid == video_id {
+                            (channel_title.clone(), thumbnail_url.clone())
+                        } else {
+                            (None, None)
+                        };
+
+                        s.record_playback_progress(
+                            active_vid,
+                            pos,
+                            dur,
+                            cur_title,
+                            cur_channel,
+                            cur_thumb,
+                        );
+                        if pos > 5.0 && last_save.elapsed() > std::time::Duration::from_secs(3) {
+                            last_save = std::time::Instant::now();
+                            s.save_playback_positions();
+                        }
+
+                        if !eof && pos_opt.is_some() {
+                            eof_dispatched = false;
+                        }
+
+                        if eof
+                            && !eof_dispatched
+                            && (!s.queue.is_empty()
+                                || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off)
+                        {
+                            eof_dispatched = true;
+                            dispatch_next = true;
+                        }
                     }
-                    drop(s);
+
+                    if let Some(seek_sec) = pending_seek_target.or(sb_seek_target) {
+                        let _ = ipc.seek_absolute(seek_sec);
+                    }
+
                     ctx.request_repaint();
                     if dispatch_next {
                         handle_playback_action(
@@ -1065,41 +1498,10 @@ fn spawn_mpv_ipc_sync_loop(
                     }
                 }
                 Err(_) => {
-                    failed_polls += 1;
-                    if failed_polls >= 4 {
-                        // MPV process exited; auto-advance if it reached near the end of the track
-                        let mut dispatch_next = false;
-                        {
-                            let mut s = lock_state(&state);
-                            if s.player_state.mpv_pipe_path.as_deref() == Some(pipe_path.as_str()) {
-                                let pos = s.player_state.position_secs;
-                                let dur = s.player_state.duration_secs;
-                                let reached_end = dur > 0.0 && pos >= dur - 8.0;
-                                let has_next = !s.queue.is_empty()
-                                    || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
-
-                                s.save_playback_positions();
-                                s.player_state.is_external_mpv = false;
-                                s.player_state.mpv_pipe_path = None;
-                                s.player_state.playing = false;
-                                s.player_state.current_title.clear();
-                                s.player_state.current_video_id = None;
-                                s.player_state.position_secs = 0.0;
-                                s.player_state.duration_secs = 0.0;
-                                if reached_end && has_next {
-                                    dispatch_next = true;
-                                }
-                                ctx.request_repaint();
-                            }
-                        }
-                        if dispatch_next {
-                            handle_playback_action(
-                                &PendingAction::PlayNextInQueue,
-                                &state,
-                                &audio_tx,
-                                &ctx,
-                            );
-                        }
+                    // Only tear down the session if the OS confirms the MPV process actually exited;
+                    // never close the GUI transport dock on transient pipe hiccups while MPV is still alive!
+                    if let Some(exit_opt) = poll_child_exit(&child_arc) {
+                        handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
                         return;
                     }
                 }
@@ -1151,5 +1553,224 @@ fn prune_temp_audio_cache(cache_dir: &std::path::Path, max_files: usize) {
         for (old_path, _) in media_files.into_iter().take(to_remove) {
             let _ = std::fs::remove_file(old_path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    fn make_test_state() -> Arc<Mutex<AppState>> {
+        let tmp = std::env::temp_dir().join(format!(
+            "yt_gui_playback_test_{}_{}",
+            std::process::id(),
+            youtube_client_lib::utils::now_unix_secs()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        Arc::new(Mutex::new(AppState {
+            subscriptions: None,
+            new_videos: None,
+            cleared_video_ids: HashSet::new(),
+            watched_video_ids: HashSet::new(),
+            thumbnails: HashMap::new(),
+            thumbnail_lru: VecDeque::new(),
+            current_view: crate::types::View::Subscriptions,
+            view_history: Vec::new(),
+            logging_in: false,
+            login_error: None,
+            downloads: HashMap::new(),
+            download_metadata: HashMap::new(),
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: Vec::new(),
+            player_state: crate::types::PlayerState::default(),
+            playlists: None,
+            playlist_action_status: None,
+            downloads_dir: tmp.clone(),
+            log_file: tmp.join("test.log"),
+            cleared_videos_path: tmp.join("cleared.json"),
+            watched_videos_path: tmp.join("watched.json"),
+            playback_positions_path: tmp.join("positions.json"),
+            playback_positions: HashMap::new(),
+            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
+            quota_path: tmp.join("quota.json"),
+            mock_backend: None,
+            cached_backend: None,
+            toast: None,
+            sponsor_segments: HashMap::new(),
+            dearrow_titles: HashMap::new(),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
+            recent_searches: VecDeque::new(),
+            last_dismissed_video: None,
+            audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            queue_path: tmp.join("queue.json"),
+            bookmarks: youtube_client_lib::BookmarkStore::default(),
+            bookmarks_path: tmp.join("bookmarks.json"),
+            sleep_timer_deadline: None,
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: "dark".into(),
+            active_profile: "default".into(),
+            channel_speeds: HashMap::new(),
+            last_feed_refresh: None,
+            distraction_free_mode: false,
+            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+        }))
+    }
+
+    fn exit_status_with_code(code: i32) -> std::process::ExitStatus {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", &format!("exit {code}")])
+                .status()
+                .unwrap()
+        }
+        #[cfg(not(windows))]
+        {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("exit {code}")])
+                .status()
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn test_mpv_error_exit_skips_to_next_in_playlist_and_caps_retries() {
+        let state = make_test_state();
+        let (audio_tx, audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
+        let ctx = egui::Context::default();
+        let dummy_mp3 = lock_state(&state).downloads_dir.join("fallback_next.mp3");
+        std::fs::write(&dummy_mp3, b"dummy").unwrap();
+
+        {
+            let mut s = lock_state(&state);
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some("pipe-1".into());
+            s.player_state.current_title = "Broken Video 1".into();
+            s.player_state.current_video_id = Some("CsioM3GaAAY".into());
+            s.player_state.playing = true;
+            s.queue.push_back(youtube_client_lib::QueueItem {
+                video_id: "b_YHE4Sx-08".into(),
+                title: "Next Track".into(),
+                channel_title: "Chan".into(),
+                thumbnail_url: String::new(),
+                is_audio: true,
+                local_path: Some(dummy_mp3.clone()),
+            });
+        }
+
+        // Non-zero exit code (e.g. MPV exit=2 on load error) advances the queue
+        handle_mpv_process_exit(
+            &state,
+            &audio_tx,
+            &ctx,
+            "pipe-1",
+            Some(exit_status_with_code(2)),
+        );
+
+        assert_eq!(lock_state(&state).player_state.mpv_stream_failures, 1);
+        assert!(lock_state(&state).queue.is_empty());
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(PlayerCommand::Play { .. })
+        ));
+
+        // Clean exit code 0 mid-video (user closed MPV window) does NOT advance the queue
+        {
+            let mut s = lock_state(&state);
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some("pipe-2".into());
+            s.player_state.current_title = "User Closed Video".into();
+            s.player_state.position_secs = 20.0;
+            s.player_state.duration_secs = 300.0;
+            s.queue.push_back(youtube_client_lib::QueueItem {
+                video_id: "Im6wqgSjV74".into(),
+                title: "Should Stay Queued".into(),
+                channel_title: "Chan".into(),
+                thumbnail_url: String::new(),
+                is_audio: true,
+                local_path: Some(dummy_mp3),
+            });
+        }
+        handle_mpv_process_exit(
+            &state,
+            &audio_tx,
+            &ctx,
+            "pipe-2",
+            Some(exit_status_with_code(0)),
+        );
+        assert_eq!(lock_state(&state).player_state.mpv_stream_failures, 0);
+        assert_eq!(lock_state(&state).queue.len(), 1);
+        assert!(audio_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_stop_controller_terminates_live_external_child_and_separates_audio_vs_video() {
+        use crate::playback_controller::{HybridPlaybackController, PlaybackController};
+
+        let state = make_test_state();
+        let (audio_tx, _audio_rx) = std::sync::mpsc::channel::<PlayerCommand>();
+
+        // Spawn a long-lived dummy child process representing an MPV window whose IPC pipe isn't ready yet
+        #[cfg(windows)]
+        let child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+
+        let child_arc = Arc::new(Mutex::new(child));
+        {
+            let mut s = lock_state(&state);
+            s.player_state.active_backend = ActiveBackend::ExternalMpv;
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some(r"\\.\pipe\nonexistent-stop-test".into());
+            s.player_state.external_child = Some(child_arc.clone());
+            s.player_state.current_title = "Playlist Video 1".into();
+            s.player_state.current_video_id = Some("3c-iBn73dDE".into());
+            s.player_state.playing = true;
+
+            // While video is active in MPV, it must report video active and NOT audio loaded
+            assert!(s.player_state.is_video_active());
+            assert!(!s.player_state.is_audio_loaded());
+            assert!(s.player_state.matches_video("3c-iBn73dDE", "Other Title"));
+            assert!(!s.player_state.matches_video("other_id", "Playlist Video 1"));
+        }
+
+        // Stopping via PlaybackController::stop() must reset PlayerState AND force-terminate the child process
+        let ctrl = HybridPlaybackController::new(state.clone(), audio_tx);
+        ctrl.stop();
+
+        {
+            let s = lock_state(&state);
+            assert_eq!(s.player_state.active_backend, ActiveBackend::None);
+            assert!(!s.player_state.is_video_active());
+            assert!(!s.player_state.is_audio_loaded());
+            assert!(s.player_state.current_title.is_empty());
+            assert!(s.player_state.external_child.is_none());
+            assert!(!s.player_state.matches_video("3c-iBn73dDE", ""));
+        }
+
+        // Wait briefly for async termination thread to kill the unresponsive child
+        let mut exited = false;
+        for _ in 0..20 {
+            if child_arc.lock().unwrap().try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            exited,
+            "External player child process should be terminated on stop"
+        );
     }
 }

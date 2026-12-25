@@ -410,9 +410,11 @@ pub fn render_details_view(
                             }
                         });
 
-                        let is_this_audio =
-                            player_state.current_video_id.as_deref() == Some(video.id.as_str())
-                                || player_state.current_title == video.title;
+                        let is_this_media =
+                            player_state.matches_video(&video.id, &video.title);
+                        let is_this_audio = is_this_media
+                            && player_state.active_backend
+                                == crate::types::ActiveBackend::InternalAudio;
                         if player_state.buffering && is_this_audio {
                             ui.spinner();
                             if ui
@@ -422,9 +424,9 @@ pub fn render_details_view(
                                 )
                                 .clicked()
                             {
-                                let _ = audio_tx.send(PlayerCommand::Stop);
+                                action = Some(PendingAction::MpvQuit);
                             }
-                        } else if player_state.playing && is_this_audio {
+                        } else if is_this_audio && player_state.is_audio_loaded() {
                             if ui
                                 .button(
                                     egui::RichText::new("⏹ Stop Audio")
@@ -433,7 +435,7 @@ pub fn render_details_view(
                                 )
                                 .clicked()
                             {
-                                let _ = audio_tx.send(PlayerCommand::Stop);
+                                action = Some(PendingAction::MpvQuit);
                             }
                         } else if ui
                             .button("🎧 Listen (Stream Audio)")
@@ -472,10 +474,14 @@ pub fn render_details_view(
                             .map(|p| p.extension().map(|ext| ext == "mp3").unwrap_or(false))
                             .unwrap_or(false);
 
+                        let is_this_media =
+                            player_state.matches_video(&video.id, &video.title);
                         if is_mp3 {
-                            let is_playing =
-                                player_state.playing && player_state.current_title == video.title;
-                            if is_playing {
+                            let is_playing_audio = is_this_media
+                                && player_state.active_backend
+                                    == crate::types::ActiveBackend::InternalAudio
+                                && player_state.is_audio_loaded();
+                            if is_playing_audio {
                                 if ui
                                     .button(
                                         egui::RichText::new("⏹ Stop Audio")
@@ -484,9 +490,21 @@ pub fn render_details_view(
                                     )
                                     .clicked()
                                 {
-                                    let _ = audio_tx.send(PlayerCommand::Stop);
+                                    action = Some(PendingAction::MpvQuit);
                                 }
-                            } else if let Some(prog) = &playback_progress {
+                            } else if is_this_media && player_state.is_video_active() {
+                            if ui
+                                .button(
+                                    egui::RichText::new("⏹ Stop Video")
+                                        .color(egui::Color32::from_rgb(255, 100, 100))
+                                        .strong(),
+                                )
+                                .on_hover_text("Stop video playback and close media player")
+                                .clicked()
+                            {
+                                action = Some(PendingAction::MpvQuit);
+                            }
+                        } else if let Some(prog) = &playback_progress {
                                 if prog.position_secs > 5.0 {
                                     let mins = (prog.position_secs / 60.0).floor() as u64;
                                     let secs = (prog.position_secs % 60.0).floor() as u64;
@@ -558,6 +576,18 @@ pub fn render_details_view(
                                         start_secs: None,
                                     });
                                 }
+                            }
+                        } else if is_this_media && player_state.is_video_active() {
+                            if ui
+                                .button(
+                                    egui::RichText::new("⏹ Stop Video")
+                                        .color(egui::Color32::from_rgb(255, 100, 100))
+                                        .strong(),
+                                )
+                                .on_hover_text("Stop video playback and close media player")
+                                .clicked()
+                            {
+                                action = Some(PendingAction::MpvQuit);
                             }
                         } else if let Some(prog) = &playback_progress {
                             if prog.position_secs > 5.0 {
@@ -663,7 +693,33 @@ pub fn render_details_view(
 
                 ui.add_space(6.0);
 
-                if let Some(prog) = &playback_progress {
+                if player_state.matches_video(&video.id, &video.title)
+                    && player_state.is_video_active()
+                {
+                    if ui
+                        .button(
+                            egui::RichText::new("⏹ Stop Video")
+                                .color(egui::Color32::from_rgb(255, 100, 100))
+                                .strong(),
+                        )
+                        .on_hover_text("Stop video playback and close media player")
+                        .clicked()
+                    {
+                        action = Some(PendingAction::MpvQuit);
+                    }
+                    if ui
+                        .button(
+                            egui::RichText::new("↺ Restart Stream")
+                                .color(egui::Color32::from_rgb(255, 180, 180)),
+                        )
+                        .clicked()
+                    {
+                        action = Some(PendingAction::StreamVideo {
+                            video_id: video.id.clone(),
+                            start_secs: Some(0.0),
+                        });
+                    }
+                } else if let Some(prog) = &playback_progress {
                     if prog.position_secs > 5.0 {
                         let mins = (prog.position_secs / 60.0).floor() as u64;
                         let secs = (prog.position_secs % 60.0).floor() as u64;
@@ -1424,9 +1480,14 @@ fn jump_to_timestamp(
     player_state: &PlayerState,
     audio_tx: &Sender<PlayerCommand>,
 ) -> Option<PendingAction> {
-    if player_state.is_external_mpv && player_state.current_video_id.as_deref() == Some(video_id) {
+    if player_state.active_backend == crate::types::ActiveBackend::ExternalMpv
+        && player_state.current_video_id.as_deref() == Some(video_id)
+    {
         Some(PendingAction::MpvSeekAbsolute { secs })
-    } else if player_state.current_video_id.as_deref() == Some(video_id) && player_state.playing {
+    } else if player_state.active_backend == crate::types::ActiveBackend::InternalAudio
+        && player_state.current_video_id.as_deref() == Some(video_id)
+        && player_state.is_audio_loaded()
+    {
         let _ = audio_tx.send(PlayerCommand::Seek(std::time::Duration::from_secs_f64(
             secs,
         )));

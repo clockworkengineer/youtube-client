@@ -7,15 +7,15 @@ use eframe::egui;
 
 use crate::constants::PLAYBACK_SPEEDS;
 use crate::playback_controller::PlaybackController;
-use crate::types::PendingAction;
+use crate::types::{ActiveBackend, PendingAction};
 
 /// Narrow read-only snapshot needed to render the bottom playback dock (ISP).
 pub struct PlayerDockParams<'a> {
+    pub active_backend: ActiveBackend,
     pub title: &'a str,
     pub video_id: Option<&'a str>,
     pub playing: bool,
     pub buffering: bool,
-    pub is_external_mpv: bool,
     pub pos: f32,
     pub dur: f32,
     pub speed: f32,
@@ -38,21 +38,45 @@ pub fn render_player_dock(
 ) -> Option<PendingAction> {
     let mut action = None;
 
+    let is_mpv = params.active_backend == ActiveBackend::ExternalMpv;
+    let is_ext_non_ipc = params.active_backend == ActiveBackend::ExternalPlayer;
+    let can_transport = !params.buffering
+        && !params.title.is_empty()
+        && matches!(
+            params.active_backend,
+            ActiveBackend::InternalAudio | ActiveBackend::ExternalMpv
+        );
+
     egui::TopBottomPanel::bottom("audio_player").show(ctx, |ui| {
         ui.horizontal_wrapped(|ui| {
-            if params.buffering {
-                ui.spinner();
-                ui.label(egui::RichText::new("⏳ Audio:").strong());
-            } else if params.is_external_mpv {
-                ui.label(
-                    egui::RichText::new("🎬 MPV:")
-                        .strong()
-                        .color(egui::Color32::from_rgb(130, 200, 255)),
-                );
-            } else if !params.title.is_empty() {
-                ui.label(egui::RichText::new("🎵 Audio:").strong());
-            } else {
-                ui.label(egui::RichText::new("📋 Queue Ready:").strong());
+            match params.active_backend {
+                ActiveBackend::InternalAudio if params.buffering => {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("⏳ Buffering Audio:").strong());
+                }
+                ActiveBackend::InternalAudio => {
+                    ui.label(egui::RichText::new("🎵 Audio:").strong());
+                }
+                ActiveBackend::ExternalMpv => {
+                    if params.dur <= 0.0 && params.pos <= 0.0 {
+                        ui.spinner();
+                    }
+                    ui.label(
+                        egui::RichText::new("🎬 MPV Video:")
+                            .strong()
+                            .color(egui::Color32::from_rgb(130, 200, 255)),
+                    );
+                }
+                ActiveBackend::ExternalPlayer => {
+                    ui.label(
+                        egui::RichText::new("🎬 External Video:")
+                            .strong()
+                            .color(egui::Color32::from_rgb(130, 200, 255)),
+                    );
+                }
+                ActiveBackend::None => {
+                    ui.label(egui::RichText::new("📋 Queue Ready:").strong());
+                }
             }
             if !params.title.is_empty() {
                 ui.label(params.title);
@@ -69,29 +93,35 @@ pub fn render_player_dock(
             }
 
             if ui
-                .add_enabled(
-                    !params.buffering && !params.title.is_empty(),
-                    egui::Button::new("⏪ 10s"),
-                )
+                .add_enabled(can_transport, egui::Button::new("⏪ 10s"))
                 .on_hover_text("Rewind 10 seconds")
                 .clicked()
             {
                 controller.seek_relative(-10.0);
             }
 
-            if params.playing {
+            if params.title.is_empty() && params.queue_len > 0 {
                 if ui
-                    .button("⏸ Pause")
+                    .button(
+                        egui::RichText::new("▶ Play Queue")
+                            .strong()
+                            .color(egui::Color32::from_rgb(120, 235, 140)),
+                    )
+                    .on_hover_text("Start playing the next item in the queue")
+                    .clicked()
+                {
+                    action = Some(PendingAction::PlayNextInQueue);
+                }
+            } else if params.playing && !is_ext_non_ipc {
+                if ui
+                    .add_enabled(can_transport, egui::Button::new("⏸ Pause"))
                     .on_hover_text("Pause playback (Space)")
                     .clicked()
                 {
                     controller.toggle_pause(ctx);
                 }
             } else if ui
-                .add_enabled(
-                    !params.buffering && !params.title.is_empty(),
-                    egui::Button::new("▶ Resume"),
-                )
+                .add_enabled(can_transport, egui::Button::new("▶ Resume"))
                 .on_hover_text("Resume playback (Space)")
                 .clicked()
             {
@@ -99,10 +129,7 @@ pub fn render_player_dock(
             }
 
             if ui
-                .add_enabled(
-                    !params.buffering && !params.title.is_empty(),
-                    egui::Button::new("⏩ 10s"),
-                )
+                .add_enabled(can_transport, egui::Button::new("⏩ 10s"))
                 .on_hover_text("Fast-forward 10 seconds")
                 .clicked()
             {
@@ -121,33 +148,57 @@ pub fn render_player_dock(
                 action = Some(PendingAction::PlayNextInQueue);
             }
 
-            if !params.title.is_empty()
+            if !params.title.is_empty() {
+                let (stop_label, stop_hover) = match params.active_backend {
+                    ActiveBackend::InternalAudio if params.buffering => {
+                        ("⏹ Cancel Audio", "Cancel audio buffering")
+                    }
+                    ActiveBackend::InternalAudio => ("⏹ Stop Audio", "Stop in-app audio playback"),
+                    ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer => {
+                        ("⏹ Stop Video", "Stop video playback and close media player")
+                    }
+                    ActiveBackend::None => ("⏹ Stop", "Stop playback"),
+                };
+                if ui
+                    .button(
+                        egui::RichText::new(stop_label)
+                            .color(egui::Color32::from_rgb(255, 110, 110))
+                            .strong(),
+                    )
+                    .on_hover_text(stop_hover)
+                    .clicked()
+                {
+                    controller.stop();
+                }
+            } else if params.queue_len > 0
                 && ui
-                    .button("⏹ Stop")
-                    .on_hover_text("Stop playback or close MPV")
+                    .button("✖ Dismiss Queue")
+                    .on_hover_text("Clear queued items and hide dock")
                     .clicked()
             {
-                controller.stop();
+                action = Some(PendingAction::ClearQueue);
             }
 
             ui.add_space(8.0);
 
-            egui::ComboBox::from_id_source("playback_speed_cb")
-                .selected_text(format!("{:.2}x", params.speed))
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for &spd in PLAYBACK_SPEEDS {
-                        if ui
-                            .selectable_label(
-                                (params.speed - spd).abs() < 0.01,
-                                format!("{spd:.2}x"),
-                            )
-                            .clicked()
-                        {
-                            controller.set_speed(spd);
+            if !is_ext_non_ipc {
+                egui::ComboBox::from_id_source("playback_speed_cb")
+                    .selected_text(format!("{:.2}x", params.speed))
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for &spd in PLAYBACK_SPEEDS {
+                            if ui
+                                .selectable_label(
+                                    (params.speed - spd).abs() < 0.01,
+                                    format!("{spd:.2}x"),
+                                )
+                                .clicked()
+                            {
+                                controller.set_speed(spd);
+                            }
                         }
-                    }
-                });
+                    });
+            }
 
             if ui
                 .button(params.repeat_mode.label())
@@ -157,7 +208,7 @@ pub fn render_player_dock(
                 action = Some(PendingAction::CycleRepeatMode);
             }
 
-            if !params.title.is_empty() && !params.is_external_mpv {
+            if !params.title.is_empty() && params.active_backend == ActiveBackend::InternalAudio {
                 let ab_label = match params.ab_loop {
                     None => "🔁 A–B".to_string(),
                     Some((a, b)) if b <= a => format!(
@@ -285,27 +336,29 @@ pub fn render_player_dock(
                     }
                 }
 
-                ui.add_space(10.0);
-                let max_vol = if params.is_external_mpv { 1.0 } else { 1.5 };
-                ui.label(if *volume > 1.02 { "🔊+" } else { "🔊" });
-                let mut vol = (*volume).clamp(0.0, max_vol);
-                if ui
-                    .add(egui::Slider::new(&mut vol, 0.0..=max_vol).show_value(false))
-                    .on_hover_text(format!(
-                        "Volume: {:.0}% (up to 150% boost for audio)",
-                        vol * 100.0
-                    ))
-                    .changed()
-                {
-                    *volume = vol;
-                    *muted = false;
-                    controller.set_volume(vol);
-                }
-                let mute_text = if *muted { "🔇 Unmute" } else { "🔈 Mute" };
-                if ui.button(mute_text).clicked() {
-                    *muted = !*muted;
-                    let target_vol = if *muted { 0.0 } else { *volume };
-                    controller.set_volume(target_vol);
+                if !is_ext_non_ipc {
+                    ui.add_space(10.0);
+                    let max_vol = if is_mpv { 1.0 } else { 1.5 };
+                    ui.label(if *volume > 1.02 { "🔊+" } else { "🔊" });
+                    let mut vol = (*volume).clamp(0.0, max_vol);
+                    if ui
+                        .add(egui::Slider::new(&mut vol, 0.0..=max_vol).show_value(false))
+                        .on_hover_text(format!(
+                            "Volume: {:.0}% (up to 150% boost for audio)",
+                            vol * 100.0
+                        ))
+                        .changed()
+                    {
+                        *volume = vol;
+                        *muted = false;
+                        controller.set_volume(vol);
+                    }
+                    let mute_text = if *muted { "🔇 Unmute" } else { "🔈 Mute" };
+                    if ui.button(mute_text).clicked() {
+                        *muted = !*muted;
+                        let target_vol = if *muted { 0.0 } else { *volume };
+                        controller.set_volume(target_vol);
+                    }
                 }
             }
         });

@@ -10,6 +10,16 @@ use std::io::{BufRead, BufReader, Read, Write};
 /// Maximum bytes read for a single MPV IPC JSON response line (64 KB).
 const MAX_IPC_LINE_BYTES: u64 = 64 * 1024;
 
+/// Batched playback status snapshot queried over a single MPV IPC connection.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MpvPollSnapshot {
+    pub time_pos: Option<f64>,
+    pub duration: Option<f64>,
+    pub paused: Option<bool>,
+    pub eof_reached: Option<bool>,
+    pub path: Option<String>,
+}
+
 /// An IPC client for sending commands and querying properties from a running MPV player.
 pub struct MpvIpcClient {
     pipe_path: String,
@@ -43,28 +53,39 @@ impl MpvIpcClient {
 
     /// Send a command array to MPV and parse the JSON response.
     pub fn send_command(&self, command: &[&str]) -> Result<Value> {
-        let cmd_obj = json!({
-            "command": command
-        });
-        let mut line = cmd_obj.to_string();
-        line.push('\n');
+        let mut replies = self.send_commands_internal(&[command], false)?;
+        replies
+            .pop()
+            .ok_or_else(|| YoutubeError::Media("No command reply received from MPV IPC".into()))
+    }
 
-        #[cfg(windows)]
-        {
-            use std::fs::OpenOptions;
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.pipe_path)
-                .map_err(|e| {
-                    YoutubeError::Media(format!("Failed to connect to MPV IPC pipe: {e}"))
-                })?;
+    /// Send multiple commands over a single IPC pipe/socket connection and return their replies in order.
+    fn send_commands_internal(
+        &self,
+        commands: &[&[&str]],
+        retry_transient_not_found: bool,
+    ) -> Result<Vec<Value>> {
+        if commands.is_empty() {
+            return Ok(Vec::new());
+        }
 
-            file.write_all(line.as_bytes())
-                .map_err(|e| YoutubeError::Media(format!("Failed to write to MPV IPC: {e}")))?;
+        let mut payload = String::new();
+        for (idx, cmd) in commands.iter().enumerate() {
+            let cmd_obj = json!({
+                "command": cmd,
+                "request_id": idx + 1,
+            });
+            payload.push_str(&cmd_obj.to_string());
+            payload.push('\n');
+        }
 
-            let mut reader = BufReader::new(file);
-            for _ in 0..32 {
+        let read_replies = |mut reader: Box<dyn BufRead>| -> Result<Vec<Value>> {
+            let expected = commands.len();
+            let mut results: Vec<Option<Value>> = vec![None; expected];
+            let mut received = 0usize;
+            let max_lines = 32 + expected * 16;
+
+            for _ in 0..max_lines {
                 let mut resp_line = String::new();
                 let n = (&mut reader)
                     .take(MAX_IPC_LINE_BYTES)
@@ -74,7 +95,7 @@ impl MpvIpcClient {
                     })?;
                 if n == 0 {
                     return Err(YoutubeError::Media(
-                        "MPV IPC pipe closed before response".to_string(),
+                        "MPV IPC connection closed before response".to_string(),
                     ));
                 }
                 if let Ok(val) = serde_json::from_str::<Value>(&resp_line) {
@@ -82,16 +103,72 @@ impl MpvIpcClient {
                     if val.get("event").is_some() && val.get("error").is_none() {
                         continue;
                     }
-                    return Ok(val);
+                    let slot = val
+                        .get("request_id")
+                        .and_then(|id| id.as_u64())
+                        .and_then(|id| (id as usize).checked_sub(1))
+                        .filter(|&i| i < expected)
+                        .or_else(|| results.iter().position(|r| r.is_none()));
+                    if let Some(i) = slot {
+                        if results[i].is_none() {
+                            received += 1;
+                        }
+                        results[i] = Some(val);
+                        if received >= expected {
+                            return Ok(results
+                                .into_iter()
+                                .map(|opt| opt.unwrap_or(Value::Null))
+                                .collect());
+                        }
+                    }
                 }
             }
             Err(YoutubeError::Media(
                 "No command reply received from MPV IPC".to_string(),
             ))
+        };
+
+        #[cfg(windows)]
+        {
+            use std::fs::OpenOptions;
+            let mut file = {
+                let mut attempt = 0;
+                loop {
+                    match OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&self.pipe_path)
+                    {
+                        Ok(f) => break f,
+                        Err(e)
+                            if attempt < 6
+                                && (e.raw_os_error() == Some(231)
+                                    || (retry_transient_not_found
+                                        && e.raw_os_error() == Some(2))) =>
+                        {
+                            // ERROR_PIPE_BUSY (231) or transient ERROR_FILE_NOT_FOUND (2) while MPV
+                            // recreates its named pipe instance after the previous client disconnected.
+                            attempt += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        Err(e) => {
+                            return Err(YoutubeError::Media(format!(
+                                "Failed to connect to MPV IPC pipe: {e}"
+                            )));
+                        }
+                    }
+                }
+            };
+
+            file.write_all(payload.as_bytes())
+                .map_err(|e| YoutubeError::Media(format!("Failed to write to MPV IPC: {e}")))?;
+
+            read_replies(Box::new(BufReader::new(file)))
         }
 
         #[cfg(not(windows))]
         {
+            let _ = retry_transient_not_found;
             use std::os::unix::net::UnixStream;
             use std::time::Duration;
             let mut stream = UnixStream::connect(&self.pipe_path).map_err(|e| {
@@ -101,34 +178,88 @@ impl MpvIpcClient {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
 
             stream
-                .write_all(line.as_bytes())
+                .write_all(payload.as_bytes())
                 .map_err(|e| YoutubeError::Media(format!("Failed to write to MPV IPC: {e}")))?;
 
-            let mut reader = BufReader::new(stream);
-            for _ in 0..32 {
-                let mut resp_line = String::new();
-                let n = (&mut reader)
-                    .take(MAX_IPC_LINE_BYTES)
-                    .read_line(&mut resp_line)
-                    .map_err(|e| {
-                        YoutubeError::Media(format!("Failed to read MPV IPC response: {e}"))
-                    })?;
-                if n == 0 {
-                    return Err(YoutubeError::Media(
-                        "MPV IPC socket closed before response".to_string(),
-                    ));
-                }
-                if let Ok(val) = serde_json::from_str::<Value>(&resp_line) {
-                    if val.get("event").is_some() && val.get("error").is_none() {
-                        continue;
-                    }
-                    return Ok(val);
-                }
-            }
-            Err(YoutubeError::Media(
-                "No command reply received from MPV IPC".to_string(),
-            ))
+            read_replies(Box::new(BufReader::new(stream)))
         }
+    }
+
+    /// Poll playback position, duration, pause state, EOF status, and loaded path in one IPC connection.
+    pub fn poll_snapshot(&self) -> Result<MpvPollSnapshot> {
+        let replies = self.send_commands_internal(
+            &[
+                &["get_property", "time-pos"],
+                &["get_property", "duration"],
+                &["get_property", "pause"],
+                &["get_property", "eof-reached"],
+                &["get_property", "path"],
+            ],
+            true,
+        )?;
+        Ok(MpvPollSnapshot {
+            time_pos: replies
+                .first()
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_f64()),
+            duration: replies
+                .get(1)
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_f64()),
+            paused: replies
+                .get(2)
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_bool()),
+            eof_reached: replies
+                .get(3)
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_bool()),
+            path: replies
+                .get(4)
+                .and_then(|r| r.get("data"))
+                .and_then(|d| d.as_str())
+                .map(|s| s.to_string()),
+        })
+    }
+
+    /// Replace the active file/URL in a running MPV window, updating its title, volume, speed,
+    /// and unpausing in a single batched IPC connection so Windows named-pipe recreation cannot race.
+    pub fn replace_media(
+        &self,
+        target: &str,
+        title: Option<&str>,
+        volume_pct: Option<f64>,
+        speed: Option<f64>,
+    ) -> Result<()> {
+        let vol_str = volume_pct.map(|v| format!("{:.0}", v.clamp(0.0, 100.0)));
+        let spd_str = speed.map(|s| format!("{:.2}", s.clamp(0.25, 4.0)));
+        let mut cmds_owned: Vec<Vec<&str>> = Vec::with_capacity(5);
+        if let Some(t) = title {
+            cmds_owned.push(vec!["set_property", "force-media-title", t]);
+        }
+        cmds_owned.push(vec!["loadfile", target, "replace"]);
+        cmds_owned.push(vec!["set_property", "pause", "no"]);
+        if let Some(ref v) = vol_str {
+            cmds_owned.push(vec!["set_property", "volume", v.as_str()]);
+        }
+        if let Some(ref sp) = spd_str {
+            cmds_owned.push(vec!["set_property", "speed", sp.as_str()]);
+        }
+        let cmd_slices: Vec<&[&str]> = cmds_owned.iter().map(|v| v.as_slice()).collect();
+        let replies = self.send_commands_internal(&cmd_slices, true)?;
+        let loadfile_idx = usize::from(title.is_some());
+        if let Some(err_str) = replies
+            .get(loadfile_idx)
+            .and_then(|r| r.get("error"))
+            .and_then(|e| e.as_str())
+        {
+            if err_str != "success" {
+                return Err(YoutubeError::Media(format!(
+                    "MPV loadfile returned error: {err_str}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Toggle playback pause state.
@@ -180,6 +311,21 @@ impl MpvIpcClient {
     pub fn get_eof_reached(&self) -> Result<Option<bool>> {
         let res = self.send_command(&["get_property", "eof-reached"])?;
         Ok(res.get("data").and_then(|d| d.as_bool()))
+    }
+
+    /// Query the currently loaded media path or URL (`path`) in MPV.
+    pub fn get_path(&self) -> Result<Option<String>> {
+        let res = self.send_command(&["get_property", "path"])?;
+        Ok(res
+            .get("data")
+            .and_then(|d| d.as_str())
+            .map(|s| s.to_string()))
+    }
+
+    /// Override MPV's displayed window/media title (`force-media-title`).
+    pub fn set_media_title(&self, title: &str) -> Result<()> {
+        let _ = self.send_command(&["set_property", "force-media-title", title])?;
+        Ok(())
     }
 
     /// Set playback speed multiplier (e.g. 0.5, 1.0, 1.5, 2.0).

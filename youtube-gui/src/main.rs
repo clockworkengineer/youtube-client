@@ -269,6 +269,7 @@ impl YoutubeGuiApp {
 
 impl Drop for YoutubeGuiApp {
     fn drop(&mut self) {
+        HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone()).stop_on_exit();
         self.save_window_state();
     }
 }
@@ -340,8 +341,11 @@ impl eframe::App for YoutubeGuiApp {
             self.save_window_state();
         }
 
-        if close_requested && self.window_dirty {
-            self.save_window_state();
+        if close_requested {
+            HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone()).stop_on_exit();
+            if self.window_dirty {
+                self.save_window_state();
+            }
         }
 
         // Apply live theme changes immediately
@@ -382,6 +386,7 @@ impl eframe::App for YoutubeGuiApp {
             current_view,
             has_history,
             is_login,
+            player_active_backend,
             player_title,
             player_video_id,
             player_playing,
@@ -389,7 +394,6 @@ impl eframe::App for YoutubeGuiApp {
             player_pos,
             player_dur,
             player_speed,
-            is_external_mpv,
             player_ab_loop,
             player_sponsor_segments,
             queue_len,
@@ -411,6 +415,7 @@ impl eframe::App for YoutubeGuiApp {
                 s.current_view.clone(),
                 !s.view_history.is_empty(),
                 matches!(s.current_view, View::Login),
+                s.player_state.active_backend,
                 s.player_state.current_title.clone(),
                 s.player_state.current_video_id.clone(),
                 s.player_state.playing,
@@ -418,7 +423,6 @@ impl eframe::App for YoutubeGuiApp {
                 s.player_state.position_secs,
                 s.player_state.duration_secs,
                 s.player_state.playback_speed,
-                s.player_state.is_external_mpv,
                 s.player_state.ab_loop,
                 s.player_state
                     .current_video_id
@@ -501,13 +505,9 @@ impl eframe::App for YoutubeGuiApp {
 
                     // Space toggles pause/resume when media is loaded
                     if i.key_pressed(egui::Key::Space) && !player_title.is_empty() {
-                        if is_external_mpv {
-                            action = PendingAction::MpvTogglePause;
-                        } else if player_playing {
-                            let _ = self.audio_tx.send(PlayerCommand::Pause);
-                        } else {
-                            let _ = self.audio_tx.send(PlayerCommand::Resume);
-                        }
+                        use crate::playback_controller::PlaybackController;
+                        HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone())
+                            .toggle_pause(ctx);
                     }
 
                     // YouTube-style transport shortcuts when no text field is focused
@@ -591,11 +591,11 @@ impl eframe::App for YoutubeGuiApp {
             let controller =
                 HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone());
             let dock_params = PlayerDockParams {
+                active_backend: player_active_backend,
                 title: &player_title,
                 video_id: player_video_id.as_deref(),
                 playing: player_playing,
                 buffering: player_buffering,
-                is_external_mpv,
                 pos: player_pos,
                 dur: player_dur,
                 speed: player_speed,

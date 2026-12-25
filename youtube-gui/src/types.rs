@@ -51,8 +51,22 @@ pub enum View {
     About,
 }
 
+/// Identifies which media playback engine currently owns `PlayerState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveBackend {
+    #[default]
+    None,
+    /// In-process Rodio audio engine (`🎧 Listen` or local audio files).
+    InternalAudio,
+    /// External MPV player controlled bidirectionally over IPC named pipe / socket.
+    ExternalMpv,
+    /// External media player without IPC (e.g. VLC, IINA, custom binary).
+    ExternalPlayer,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlayerState {
+    pub active_backend: ActiveBackend,
     pub current_title: String,
     pub current_video_id: Option<String>,
     pub playing: bool,
@@ -63,12 +77,17 @@ pub struct PlayerState {
     pub duration_secs: f32,
     pub is_external_mpv: bool,
     pub mpv_pipe_path: Option<String>,
+    pub external_child: Option<Arc<Mutex<std::process::Child>>>,
+    pub playback_generation: u64,
     pub ab_loop: Option<(f32, f32)>,
+    pub mpv_stream_failures: u32,
+    pub pending_mpv_seek: Option<(String, f64)>,
 }
 
 impl Default for PlayerState {
     fn default() -> Self {
         Self {
+            active_backend: ActiveBackend::None,
             current_title: String::new(),
             current_video_id: None,
             playing: false,
@@ -79,7 +98,35 @@ impl Default for PlayerState {
             duration_secs: 0.0,
             is_external_mpv: false,
             mpv_pipe_path: None,
+            external_child: None,
+            playback_generation: 0,
             ab_loop: None,
+            mpv_stream_failures: 0,
+            pending_mpv_seek: None,
+        }
+    }
+}
+
+impl PlayerState {
+    /// Returns `true` when an external video player (MPV or VLC/custom) is currently active.
+    pub fn is_video_active(&self) -> bool {
+        matches!(
+            self.active_backend,
+            ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer
+        ) && !self.current_title.is_empty()
+    }
+
+    /// Returns `true` when in-app Rodio audio is currently playing or paused with a loaded track.
+    pub fn is_audio_loaded(&self) -> bool {
+        self.active_backend == ActiveBackend::InternalAudio && !self.current_title.is_empty()
+    }
+
+    /// Returns `true` if `video_id` (or fallback `title` when no ID is tracked) is the currently loaded media.
+    pub fn matches_video(&self, video_id: &str, title: &str) -> bool {
+        if let Some(ref cur_id) = self.current_video_id {
+            cur_id == video_id
+        } else {
+            !self.current_title.is_empty() && self.current_title == title
         }
     }
 }

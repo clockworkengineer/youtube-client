@@ -1215,6 +1215,37 @@ fn spawn_external_player_exit_watcher(
     });
 }
 
+/// Inspect the recent tail of `youtube-client.log` to surface an actionable plain-language
+/// diagnosis when MPV's `ytdl_hook` fails to open a YouTube stream.
+fn diagnose_recent_mpv_log_error(log_file: &std::path::Path) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log_file).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail_offset = len.saturating_sub(3072);
+    let _ = file.seek(SeekFrom::Start(tail_offset));
+    let mut buf = String::new();
+    let _ = file.take(3072).read_to_string(&mut buf);
+    let lower = buf.to_lowercase();
+    if lower.contains("failed to decrypt with dpapi")
+        || lower.contains("could not copy chrome cookie database")
+    {
+        Some(
+            "Chromium cookie DB is locked/DPAPI-encrypted on Windows — set a cookies.txt file in Settings instead",
+        )
+    } else if lower.contains("not a bot") || lower.contains("sign in to confirm") {
+        Some(
+            "YouTube bot-check rate limit — export a cookies.txt file in Settings if this persists",
+        )
+    } else if lower.contains("private video")
+        || lower.contains("video unavailable")
+        || lower.contains("has been removed")
+    {
+        Some("video is private or unavailable on YouTube")
+    } else {
+        None
+    }
+}
+
 /// Clean up `PlayerState` when an MPV process terminates, auto-advancing the queue if MPV
 /// reached the end of the track or exited with a stream-load error on a queued playlist video.
 fn handle_mpv_process_exit(
@@ -1225,6 +1256,12 @@ fn handle_mpv_process_exit(
     exit_status: Option<std::process::ExitStatus>,
 ) {
     let exited_with_error = exit_status.is_some_and(|st| !st.success());
+    let log_diagnosis = if exited_with_error {
+        let log_path = lock_state(state).log_file.clone();
+        diagnose_recent_mpv_log_error(&log_path)
+    } else {
+        None
+    };
     let mut dispatch_next = false;
     {
         let mut s = lock_state(state);
@@ -1258,16 +1295,21 @@ fn handle_mpv_process_exit(
                 dispatch_next = true;
             } else if exited_with_error {
                 s.player_state.mpv_stream_failures += 1;
+                let reason_suffix = log_diagnosis
+                    .map(|why| format!(" ({why})"))
+                    .unwrap_or_default();
                 if has_next && s.player_state.mpv_stream_failures < 3 {
                     append_to_log(
                         &log_file,
                         "WARN",
                         &format!(
-                            "MPV failed to load '{failed_title}' (status: {exit_status:?}); skipping to next item in queue"
+                            "MPV failed to load '{failed_title}' (status: {exit_status:?}){reason_suffix}; skipping to next item in queue"
                         ),
                     );
                     s.set_toast(
-                        format!("Failed to play '{failed_title}'; skipping to next in queue..."),
+                        format!(
+                            "Skipped '{failed_title}'{reason_suffix} — playing next in queue..."
+                        ),
                         true,
                     );
                     dispatch_next = true;
@@ -1277,11 +1319,14 @@ fn handle_mpv_process_exit(
                         &log_file,
                         "ERROR",
                         &format!(
-                            "MPV failed to open stream '{failed_title}' (status: {exit_status:?})"
+                            "MPV failed to open stream '{failed_title}' (status: {exit_status:?}){reason_suffix}"
                         ),
                     );
+                    let fallback_hint = log_diagnosis
+                        .map(|why| format!(": {why}"))
+                        .unwrap_or_else(|| " (check youtube-client.log)".to_string());
                     s.set_toast(
-                        format!("MPV failed to play '{failed_title}' (check youtube-client.log)"),
+                        format!("MPV failed to play '{failed_title}'{fallback_hint}"),
                         true,
                     );
                 }

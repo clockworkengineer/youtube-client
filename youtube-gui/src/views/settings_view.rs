@@ -662,6 +662,18 @@ pub fn render_settings_view(
                             }
                         }
                     });
+                    if cfg!(target_os = "windows")
+                        && matches!(
+                            form_state.cookies_from_browser.as_str(),
+                            "chrome" | "edge" | "brave"
+                        )
+                    {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            egui::Color32::from_rgb(245, 190, 90),
+                            "⚠ Windows Note: Chrome, Edge, and Brave lock or DPAPI-encrypt live cookie databases while open. Export a Netscape cookies.txt file (e.g. via 'Get cookies.txt LOCALLY') and set Cookies.txt File Path below instead.",
+                        );
+                    }
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {

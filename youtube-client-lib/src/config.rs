@@ -335,7 +335,33 @@ To get Google API Client credentials:\n\
 4. Click \"Create Credentials\" > \"OAuth client ID\". Choose \"Desktop app\".\n\
 5. Retrieve your Client ID and Client Secret.";
 
+/// Return `<exe_dir>/portable_data` when Portable Mode is enabled via a `portable` / `portable.txt`
+/// marker file or `portable_data/` directory beside the application executable.
+pub fn detect_portable_data_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // Ignore Cargo `target/.../deps` test runner directories
+    if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+        return None;
+    }
+    let portable_dir = dir.join("portable_data");
+    if portable_dir.is_dir() || dir.join("portable").is_file() || dir.join("portable.txt").is_file()
+    {
+        Some(portable_dir)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when the application is running in USB/folder Portable Mode.
+pub fn is_portable_mode() -> bool {
+    detect_portable_data_dir().is_some()
+}
+
 pub fn get_global_config_dir() -> Option<std::path::PathBuf> {
+    if let Some(portable_dir) = detect_portable_data_dir() {
+        return Some(portable_dir);
+    }
     if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA")
             .map(|appdata| std::path::PathBuf::from(appdata).join("youtube-client"))

@@ -31,9 +31,19 @@ pub fn render_channel_view(
         .data_mut(|d| d.get_temp::<String>(filter_id))
         .unwrap_or_default();
 
-    let saved_speed = {
+    let tab_id = ui.make_persistent_id(format!("channel_tab_{channel_id}"));
+    // 0 = Videos, 1 = Shorts, 2 = Live, 3 = Playlists, 4 = About
+    let mut active_tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(0);
+
+    let (saved_speed, next_page_token, loading_more, channel_playlists, playlists_loaded_for) = {
         let s = crate::types::lock_state(state);
-        s.channel_speeds.get(channel_id).copied()
+        (
+            s.channel_speeds.get(channel_id).copied(),
+            s.pro.channel_videos_next_page.clone(),
+            s.pro.loading_more_channel_videos,
+            s.pro.channel_playlists.clone(),
+            s.pro.channel_playlists_for_id.clone(),
+        )
     };
 
     ui.vertical(|ui| {
@@ -200,6 +210,20 @@ pub fn render_channel_view(
                 });
             }
 
+            if ui
+                .button("🤖 Auto-Sync")
+                .on_hover_text(
+                    "Create a Smart Auto-Download rule for this channel (polls every 2h, skips Shorts, keeps latest 10)",
+                )
+                .clicked()
+            {
+                action = Some(PendingAction::AddAutoSyncRule {
+                    channel_id: channel_id.to_string(),
+                    channel_title: channel_title.to_string(),
+                    is_audio: false,
+                });
+            }
+
             let speed_label = match saved_speed {
                 Some(sp) => format!("⚡ {sp:.2}x"),
                 None => "⚡ Speed: Default".to_string(),
@@ -301,11 +325,143 @@ pub fn render_channel_view(
     ui.data_mut(|d| {
         d.insert_temp(unsub_confirm_id, confirm_unsub);
         d.insert_temp(filter_id, upload_filter.clone());
+        d.insert_temp(tab_id, active_tab);
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
+    // Channel Explorer Tabs (Videos, Shorts, Live, Playlists, About)
+    ui.horizontal(|ui| {
+        for (idx, label) in [
+            (0_u8, "🎬 Videos"),
+            (1_u8, "⚡ Shorts"),
+            (2_u8, "🔴 Live"),
+            (3_u8, "📂 Playlists"),
+            (4_u8, "ℹ About"),
+        ] {
+            if ui.selectable_label(active_tab == idx, label).clicked() {
+                active_tab = idx;
+                ui.data_mut(|d| d.insert_temp(tab_id, active_tab));
+                if idx == 3 && playlists_loaded_for.as_deref() != Some(channel_id) {
+                    action = Some(PendingAction::FetchChannelPlaylists {
+                        channel_id: channel_id.to_string(),
+                    });
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
     ui.separator();
     ui.add_space(10.0);
+
+    if active_tab == 4 {
+        let full_desc = channel_details
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|d| d.description.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(channel_description);
+        let rss_url = format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}");
+        ui.group(|ui| {
+            ui.label(
+                egui::RichText::new("📺 Channel Profile & Links")
+                    .strong()
+                    .size(15.0),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Channel ID: {channel_id}"));
+                if ui.small_button("📋 Copy ID").clicked() {
+                    ctx.copy_text(channel_id.to_string());
+                }
+                if ui.small_button("📡 Copy RSS URL").clicked() {
+                    ctx.copy_text(rss_url);
+                }
+                if ui.small_button("🌐 Open on YouTube").clicked() {
+                    action = Some(PendingAction::OpenInBrowser {
+                        url: format!("https://www.youtube.com/channel/{channel_id}"),
+                    });
+                }
+            });
+            if !full_desc.is_empty() {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(full_desc);
+            }
+        });
+        return action;
+    }
+
+    if active_tab == 3 {
+        match channel_playlists {
+            None => {
+                if playlists_loaded_for.as_deref() != Some(channel_id) && action.is_none() {
+                    action = Some(PendingAction::FetchChannelPlaylists {
+                        channel_id: channel_id.to_string(),
+                    });
+                }
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.spinner();
+                    ui.label("Loading channel playlists...");
+                });
+            }
+            Some(Err(e)) => {
+                ui.colored_label(egui::Color32::from_rgb(255, 110, 110), e);
+            }
+            Some(Ok(pls)) => {
+                if pls.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(50.0);
+                        ui.label("No public playlists found for this channel.");
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for pl in pls.iter() {
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("📂").size(24.0));
+                                        ui.add_space(10.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(&pl.title)
+                                                    .size(15.5)
+                                                    .strong()
+                                                    .color(egui::Color32::WHITE),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "🎬 {} videos",
+                                                    pl.video_count
+                                                ))
+                                                .size(12.0)
+                                                .color(egui::Color32::GRAY),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.button("📂 Open Playlist").clicked() {
+                                                    action =
+                                                        Some(PendingAction::LoadPlaylistVideos {
+                                                            id: pl.id.clone(),
+                                                            title: pl.title.clone(),
+                                                        });
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                }
+            }
+        }
+        return action;
+    }
 
     match videos {
         None => {
@@ -338,9 +494,21 @@ pub fn render_channel_view(
             let filtered: Vec<&Video> = vids
                 .iter()
                 .filter(|v| {
-                    q.is_empty()
-                        || v.title.to_lowercase().contains(&q)
-                        || v.description.to_lowercase().contains(&q)
+                    let tab_ok = match active_tab {
+                        1 => v.is_short(),
+                        2 => matches!(
+                            v.live_status,
+                            Some(
+                                youtube_client_lib::LiveBroadcastStatus::Live
+                                    | youtube_client_lib::LiveBroadcastStatus::Upcoming
+                            )
+                        ),
+                        _ => !v.is_short(),
+                    };
+                    tab_ok
+                        && (q.is_empty()
+                            || v.title.to_lowercase().contains(&q)
+                            || v.description.to_lowercase().contains(&q))
                 })
                 .collect();
             if filtered.is_empty() {
@@ -349,8 +517,19 @@ pub fn render_channel_view(
                     ui.label(if vids.is_empty() {
                         "No uploads found on this channel."
                     } else {
-                        "No uploads match your search filter."
+                        "No items in this tab match your filter (try loading more below)."
                     });
+                    if let Some(ref tok) = next_page_token {
+                        ui.add_space(8.0);
+                        if loading_more {
+                            ui.spinner();
+                        } else if ui.button("⬇ Load More Channel Uploads").clicked() {
+                            action = Some(PendingAction::LoadMoreChannelVideos {
+                                channel_id: channel_id.to_string(),
+                                page_token: tok.clone(),
+                            });
+                        }
+                    }
                 });
             } else {
                 egui::ScrollArea::vertical()
@@ -370,6 +549,27 @@ pub fn render_channel_view(
                             if !matches!(card_action, PendingAction::None) {
                                 action = Some(card_action);
                             }
+                        }
+
+                        if let Some(tok) = next_page_token {
+                            ui.add_space(8.0);
+                            ui.vertical_centered(|ui| {
+                                if loading_more {
+                                    ui.spinner();
+                                    ui.label("Loading more uploads...");
+                                } else if ui
+                                    .button(
+                                        egui::RichText::new("⬇ Load More Channel Uploads").strong(),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::LoadMoreChannelVideos {
+                                        channel_id: channel_id.to_string(),
+                                        page_token: tok,
+                                    });
+                                }
+                            });
+                            ui.add_space(12.0);
                         }
                     });
             }

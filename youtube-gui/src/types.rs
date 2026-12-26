@@ -82,6 +82,7 @@ pub struct PlayerState {
     pub ab_loop: Option<(f32, f32)>,
     pub mpv_stream_failures: u32,
     pub pending_mpv_seek: Option<(String, f64)>,
+    pub mpv_audio_only: bool,
 }
 
 impl Default for PlayerState {
@@ -103,6 +104,7 @@ impl Default for PlayerState {
             ab_loop: None,
             mpv_stream_failures: 0,
             pending_mpv_seek: None,
+            mpv_audio_only: false,
         }
     }
 }
@@ -110,15 +112,19 @@ impl Default for PlayerState {
 impl PlayerState {
     /// Returns `true` when an external video player (MPV or VLC/custom) is currently active.
     pub fn is_video_active(&self) -> bool {
-        matches!(
-            self.active_backend,
-            ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer
-        ) && !self.current_title.is_empty()
+        !self.mpv_audio_only
+            && matches!(
+                self.active_backend,
+                ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer
+            )
+            && !self.current_title.is_empty()
     }
 
-    /// Returns `true` when in-app Rodio audio is currently playing or paused with a loaded track.
+    /// Returns `true` when in-app audio (Rodio or headless MPV `--no-video`) is loaded.
     pub fn is_audio_loaded(&self) -> bool {
-        self.active_backend == ActiveBackend::InternalAudio && !self.current_title.is_empty()
+        !self.current_title.is_empty()
+            && (self.active_backend == ActiveBackend::InternalAudio
+                || (self.active_backend == ActiveBackend::ExternalMpv && self.mpv_audio_only))
     }
 
     /// Returns `true` if `video_id` (or fallback `title` when no ID is tracked) is the currently loaded media.
@@ -144,6 +150,51 @@ pub enum PlayerCommand {
     SetVolume(f32),
     SetSpeed(f32),
     Seek(std::time::Duration),
+}
+
+/// Destination field for an asynchronous native OS file/folder picker dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FilePickerTarget {
+    DownloadsDir,
+    PlayerPath,
+    CookiesFile,
+    ImportSubscriptions,
+    RestoreBackup,
+}
+
+/// Grouped state for extended browsing, pagination, DSP, and power-user features (SRP).
+#[derive(Clone, Debug, Default)]
+pub struct ProClientState {
+    pub channel_videos_next_page: Option<String>,
+    pub loading_more_channel_videos: bool,
+    pub channel_playlists: Option<Result<Arc<Vec<Playlist>>, String>>,
+    pub channel_playlists_for_id: Option<String>,
+    pub search_entities: Vec<youtube_client_lib::SearchResultItem>,
+    pub search_next_page: Option<String>,
+    pub loading_more_search: bool,
+    pub search_suggestions: Vec<String>,
+    pub last_suggest_prefix: String,
+    pub playlists_next_page: Option<String>,
+    pub loading_more_playlists: bool,
+    pub playlist_videos_next_page: Option<String>,
+    pub loading_more_playlist_videos: bool,
+    pub audio_loudnorm: bool,
+    pub audio_silence_trim: bool,
+    pub stream_max_height: Option<u32>,
+    pub mpv_tracks: Vec<youtube_client_lib::MpvTrack>,
+    pub docked_theater_mode: bool,
+    pub persistent_downloads: youtube_client_lib::PersistentDownloadQueue,
+    pub persistent_downloads_path: PathBuf,
+    pub auto_sync_store: youtube_client_lib::AutoSyncStore,
+    pub auto_sync_path: PathBuf,
+    pub inspected_formats: Option<Result<youtube_client_lib::MediaFormatMatrix, String>>,
+    pub inspecting_formats_for: Option<String>,
+    pub stream_auth_status: Option<Result<String, String>>,
+    pub picked_paths: HashMap<FilePickerTarget, PathBuf>,
+    pub mini_player_mode: bool,
+    pub saved_normal_window_size: Option<[f32; 2]>,
+    pub transcript_digests: HashMap<String, youtube_client_lib::TranscriptDigest>,
+    pub show_sidebar: bool,
 }
 
 pub struct AppState {
@@ -196,6 +247,7 @@ pub struct AppState {
     pub last_feed_refresh: Option<std::time::Instant>,
     pub distraction_free_mode: bool,
     pub dep_health: youtube_client_lib::utils::DependencyHealth,
+    pub pro: ProClientState,
 }
 
 /// Helper function to safely lock AppState with poison recovery.
@@ -687,4 +739,107 @@ pub enum PendingAction {
         volume: f32,
     },
     MpvQuit,
+    LoadMoreChannelVideos {
+        channel_id: String,
+        page_token: String,
+    },
+    FetchChannelPlaylists {
+        channel_id: String,
+    },
+    LoadMoreSearchResults {
+        query: String,
+        filter: Option<SearchFilter>,
+        page_token: String,
+    },
+    RequestSearchSuggestions {
+        prefix: String,
+    },
+    LoadMorePlaylists {
+        page_token: String,
+    },
+    LoadMorePlaylistVideos {
+        playlist_id: String,
+        page_token: String,
+    },
+    LoadAllPlaylistVideos {
+        playlist_id: String,
+    },
+    StreamVideoDocked {
+        video_id: String,
+        start_secs: Option<f32>,
+        geometry: Option<String>,
+    },
+    ToggleDockedTheater,
+    ToggleAudioLoudnorm,
+    ToggleAudioSilenceTrim,
+    RefreshMpvTracks,
+    SelectMpvAudioTrack {
+        track_id: i64,
+    },
+    SelectMpvSubtitleTrack {
+        track_id: Option<i64>,
+    },
+    SetStreamMaxHeight {
+        max_height: Option<u32>,
+    },
+    InstallPortableYtDlp,
+    TestStreamAuth,
+    InspectVideoFormats {
+        video_id: String,
+    },
+    SpawnCustomFormatDownload {
+        video: Video,
+        format_selector: String,
+        is_audio: bool,
+    },
+    ResumePausedDownload {
+        video_id: String,
+    },
+    ResumeAllPausedDownloads,
+    AddAutoSyncRule {
+        channel_id: String,
+        channel_title: String,
+        is_audio: bool,
+    },
+    RemoveAutoSyncRule {
+        rule_id: String,
+    },
+    ToggleAutoSyncRule {
+        rule_id: String,
+    },
+    RunDueAutoSyncRules,
+    PickNativePath {
+        target: FilePickerTarget,
+    },
+    ClonePlaylistToLocal {
+        playlist_id: String,
+        title: String,
+    },
+    OpenLocalOrSmartPlaylist {
+        id: String,
+        title: String,
+        is_smart: bool,
+    },
+    DeduplicatePlaylist {
+        playlist_id: String,
+    },
+    ToggleMiniPlayerMode,
+    GenerateTranscriptDigest {
+        video_id: String,
+        video_title: String,
+        question: Option<String>,
+    },
+    LoadCommentReplies {
+        video_id: String,
+        parent_id: String,
+    },
+    ToggleSidebar,
+    MergeWorkspaceSyncFile {
+        path: PathBuf,
+        passphrase: Option<String>,
+    },
+    ExportEncryptedWorkspaceBackup {
+        path: PathBuf,
+        passphrase: String,
+    },
 }

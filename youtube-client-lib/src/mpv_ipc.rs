@@ -20,6 +20,91 @@ pub struct MpvPollSnapshot {
     pub path: Option<String>,
 }
 
+/// Metadata for a media elementary track (`video`, `audio`, or `sub`) reported by MPV `track-list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MpvTrack {
+    pub id: i64,
+    pub track_type: String,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub codec: Option<String>,
+    pub selected: bool,
+}
+
+impl MpvTrack {
+    /// Human-readable display label for UI track selectors.
+    pub fn display_label(&self) -> String {
+        let mut parts = Vec::new();
+        parts.push(format!("#{}", self.id));
+        if let Some(ref lang) = self.lang {
+            if !lang.is_empty() {
+                parts.push(format!("[{lang}]"));
+            }
+        }
+        if let Some(ref title) = self.title {
+            if !title.is_empty() {
+                parts.push(title.clone());
+            }
+        }
+        if let Some(ref codec) = self.codec {
+            if !codec.is_empty() {
+                parts.push(format!("({codec})"));
+            }
+        }
+        parts.join(" ")
+    }
+}
+
+/// Build an MPV `--af` / `af` lavfi filter chain string for real-time audio DSP.
+pub fn build_mpv_audio_filter_chain(loudnorm: bool, silence_trim: bool) -> String {
+    let mut filters = Vec::new();
+    if loudnorm {
+        filters.push("lavfi=[dynaudnorm=f=150:g=15]");
+    }
+    if silence_trim {
+        filters
+            .push("lavfi=[silenceremove=stop_periods=-1:stop_duration=0.35:stop_threshold=-38dB]");
+    }
+    filters.join(",")
+}
+
+/// Parse MPV's `track-list` JSON property data array into [`MpvTrack`] items.
+pub fn parse_mpv_track_list(data: &Value) -> Vec<MpvTrack> {
+    let Some(arr) = data.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_i64()?;
+            let track_type = item.get("type")?.as_str()?.to_string();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let lang = item
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let codec = item
+                .get("codec")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let selected = item
+                .get("selected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(MpvTrack {
+                id,
+                track_type,
+                title,
+                lang,
+                codec,
+                selected,
+            })
+        })
+        .collect()
+}
+
 /// An IPC client for sending commands and querying properties from a running MPV player.
 pub struct MpvIpcClient {
     pipe_path: String,
@@ -354,6 +439,61 @@ impl MpvIpcClient {
         let _ = self.send_command(&["quit"])?;
         Ok(())
     }
+
+    /// Apply or clear real-time audio DSP filters (dynamic loudness normalization & silence trimming).
+    pub fn set_audio_dsp(&self, loudnorm: bool, silence_trim: bool) -> Result<()> {
+        let chain = build_mpv_audio_filter_chain(loudnorm, silence_trim);
+        let _ = self.send_command(&["set_property", "af", &chain])?;
+        Ok(())
+    }
+
+    /// Query available video, audio, and subtitle tracks loaded in MPV.
+    pub fn list_tracks(&self) -> Result<Vec<MpvTrack>> {
+        let res = self.send_command(&["get_property", "track-list"])?;
+        Ok(res
+            .get("data")
+            .map(parse_mpv_track_list)
+            .unwrap_or_default())
+    }
+
+    /// Switch active audio track (`aid`) by MPV track ID.
+    pub fn set_audio_track(&self, track_id: i64) -> Result<()> {
+        let id_str = track_id.to_string();
+        let _ = self.send_command(&["set_property", "aid", &id_str])?;
+        Ok(())
+    }
+
+    /// Switch active subtitle track (`sid`), or pass `None` to disable subtitles (`no`).
+    pub fn set_subtitle_track(&self, track_id: Option<i64>) -> Result<()> {
+        match track_id {
+            Some(id) => {
+                let id_str = id.to_string();
+                let _ = self.send_command(&["set_property", "sid", &id_str])?;
+            }
+            None => {
+                let _ = self.send_command(&["set_property", "sid", "no"])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Configure or clear hardware/native A–B loop points inside MPV (`ab-loop-a` / `ab-loop-b`).
+    pub fn set_ab_loop(&self, point_a: Option<f64>, point_b: Option<f64>) -> Result<()> {
+        let a_str = point_a
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "no".to_string());
+        let b_str = point_b
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "no".to_string());
+        let _ = self.send_commands_internal(
+            &[
+                &["set_property", "ab-loop-a", &a_str],
+                &["set_property", "ab-loop-b", &b_str],
+            ],
+            true,
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +512,22 @@ mod tests {
         let traversal = MpvIpcClient::generate_pipe_path("../../evil/socket");
         assert!(!traversal.contains(".."));
         assert!(traversal.contains("evilsocket"));
+    }
+
+    #[test]
+    fn test_audio_dsp_filter_chain_and_track_list_parser() {
+        assert_eq!(build_mpv_audio_filter_chain(false, false), "");
+        assert!(build_mpv_audio_filter_chain(true, false).contains("dynaudnorm"));
+        assert!(build_mpv_audio_filter_chain(true, true).contains("silenceremove"));
+
+        let sample = serde_json::json!([
+            {"id": 1, "type": "video", "codec": "av1", "selected": true},
+            {"id": 2, "type": "audio", "lang": "en", "title": "Original", "codec": "opus", "selected": true},
+            {"id": 3, "type": "sub", "lang": "en", "title": "English CC", "selected": false}
+        ]);
+        let tracks = parse_mpv_track_list(&sample);
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[1].lang.as_deref(), Some("en"));
+        assert!(tracks[1].display_label().contains("[en]"));
     }
 }

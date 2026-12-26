@@ -168,7 +168,8 @@ pub async fn fetch_transcript_via_ytdlp(video_id: &str, lang: &str) -> Result<Ve
         lang.trim()
     };
 
-    let mut cmd = tokio::process::Command::new("yt-dlp");
+    let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
+    let mut cmd = tokio::process::Command::new(ytdlp_bin);
     cmd.args([
         "--skip-download",
         "--write-subs",

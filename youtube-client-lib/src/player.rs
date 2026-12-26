@@ -34,6 +34,20 @@ pub struct PlayOptions {
     pub volume: Option<f32>,
     /// Optional initial playback speed multiplier (e.g. 1.0, 1.5).
     pub speed: Option<f32>,
+    /// Run MPV in headless audio-only streaming mode (`--no-video --vid=no`).
+    pub audio_only: bool,
+    /// Enable dynamic loudness normalization filter (`dynaudnorm`).
+    pub loudnorm: bool,
+    /// Enable silence-trimming DSP filter (`silenceremove`).
+    pub silence_trim: bool,
+    /// Optional maximum vertical video resolution cap (e.g. `1080`, `720`, `2160`).
+    pub max_resolution_height: Option<u32>,
+    /// Optional native window handle (`--wid`) for child-window video embedding.
+    pub embed_wid: Option<u64>,
+    /// Optional MPV `--geometry=WxH+X+Y` placement for docked theater viewport alignment.
+    pub window_geometry: Option<String>,
+    /// Launch borderless always-on-top window (for docked theater stage overlay).
+    pub borderless_ontop: bool,
 }
 
 impl PlayOptions {
@@ -101,6 +115,42 @@ impl PlayOptions {
         self.speed = speed;
         self
     }
+
+    /// Run MPV in headless audio-only streaming mode (`--no-video`).
+    pub fn with_audio_only(mut self, audio_only: bool) -> Self {
+        self.audio_only = audio_only;
+        self
+    }
+
+    /// Configure initial audio DSP filters (dynamic loudness normalization & silence trimming).
+    pub fn with_audio_dsp(mut self, loudnorm: bool, silence_trim: bool) -> Self {
+        self.loudnorm = loudnorm;
+        self.silence_trim = silence_trim;
+        self
+    }
+
+    /// Constrain streamed video height (e.g. `Some(1080)`).
+    pub fn with_max_resolution_height(mut self, max_height: Option<u32>) -> Self {
+        self.max_resolution_height = max_height;
+        self
+    }
+
+    /// Embed MPV inside a native window handle (`--wid`).
+    pub fn with_embed_wid(mut self, wid: Option<u64>) -> Self {
+        self.embed_wid = wid;
+        self
+    }
+
+    /// Set MPV window geometry (`WxH+X+Y`) and optional borderless on-top mode.
+    pub fn with_window_geometry(
+        mut self,
+        geometry: Option<String>,
+        borderless_ontop: bool,
+    ) -> Self {
+        self.window_geometry = geometry;
+        self.borderless_ontop = borderless_ontop;
+        self
+    }
 }
 
 /// Configure child process logging and window suppression flags.
@@ -147,6 +197,13 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
     let p = Path::new(name);
     if p.is_file() {
         return Some(p.to_path_buf());
+    }
+
+    // Check self-managed `<app_data_dir>/bin` directory first
+    let managed = crate::tool_manager::managed_bin_dir()
+        .join(crate::tool_manager::platform_binary_filename(name));
+    if managed.is_file() {
+        return Some(managed);
     }
 
     if let Some(paths) = std::env::var_os("PATH") {
@@ -256,7 +313,18 @@ pub trait MediaPlayer: Send + Sync {
 fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
     cmd.arg("--input-terminal=no");
     cmd.arg("--msg-level=all=warn");
-    cmd.arg("--force-window=immediate");
+    if opts.audio_only {
+        cmd.arg("--no-video");
+        cmd.arg("--vid=no");
+        cmd.arg("--force-window=no");
+    } else if let Some(wid) = opts.embed_wid {
+        cmd.arg(format!("--wid={wid}"));
+        cmd.arg("--force-window=immediate");
+        cmd.arg("--keepaspect=yes");
+        cmd.arg("--input-vo-keyboard=yes");
+    } else {
+        cmd.arg("--force-window=immediate");
+    }
     if opts.ipc_pipe.is_some() || opts.start_secs.is_some() {
         cmd.arg("--no-resume-playback");
     } else {
@@ -292,11 +360,28 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         }
     }
 
-    if opts.pip_mode {
-        cmd.arg("--ontop");
-        cmd.arg("--no-border");
-        cmd.arg("--autofit=32%");
-        cmd.arg("--geometry=100%:100%");
+    if !opts.audio_only {
+        if opts.pip_mode {
+            cmd.arg("--ontop");
+            cmd.arg("--no-border");
+            cmd.arg("--autofit=32%");
+            cmd.arg("--geometry=100%:100%");
+        } else {
+            if opts.borderless_ontop {
+                cmd.arg("--ontop");
+                cmd.arg("--no-border");
+            }
+            if let Some(ref geom) = opts.window_geometry {
+                cmd.arg(format!("--geometry={geom}"));
+            }
+        }
+    }
+
+    if opts.loudnorm || opts.silence_trim {
+        let af = crate::mpv_ipc::build_mpv_audio_filter_chain(opts.loudnorm, opts.silence_trim);
+        if !af.is_empty() {
+            cmd.arg(format!("--af={af}"));
+        }
     }
 
     let target_str = target.to_string_lossy();
@@ -305,6 +390,13 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         || target_str.starts_with("edl://");
 
     if is_url {
+        if opts.audio_only {
+            cmd.arg("--ytdl-format=bestaudio/best");
+        } else if let Some(max_h) = opts.max_resolution_height {
+            cmd.arg(format!(
+                "--ytdl-format=bestvideo[height<=?{max_h}]+bestaudio/best/best[height<=?{max_h}]"
+            ));
+        }
         // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
         // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs.
         cmd.arg("--ytdl-raw-options-append=format-sort=proto:m3u8");

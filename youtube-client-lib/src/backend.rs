@@ -18,7 +18,8 @@ use crate::error::Result;
 use crate::local_backend::LocalPrivacyBackend;
 use crate::local_store::LocalProfileStore;
 use crate::models::{
-    ChannelDetails, Comment, Page, Playlist, SearchFilter, Subscription, Video, VideoDetails,
+    ChannelDetails, Comment, Page, Playlist, SearchFilter, SearchResultItem, Subscription, Video,
+    VideoDetails,
 };
 use crate::testing::MockYoutubeClient;
 use crate::traits::{
@@ -217,6 +218,80 @@ impl YoutubeBackend {
         filter: Option<&SearchFilter>,
     ) -> Result<Vec<Video>> {
         VideoReader::search_videos_with_filter(self, query, max_results, filter).await
+    }
+
+    /// Search polymorphic entities (videos, channels, playlists) with pagination.
+    pub async fn search_entities_page_with_filter(
+        &self,
+        query: &str,
+        max_results: u32,
+        page_token: Option<&str>,
+        filter: Option<&SearchFilter>,
+    ) -> Result<Page<SearchResultItem>> {
+        match self {
+            Self::Live(c) => {
+                c.search_entities_page_with_filter(query, max_results, page_token, filter)
+                    .await
+            }
+            Self::Local(l) => {
+                let items = l
+                    .search_videos_with_filter(query, max_results, filter)
+                    .await?
+                    .into_iter()
+                    .map(SearchResultItem::Video)
+                    .collect();
+                Ok(Page::new(items, None))
+            }
+            Self::Mock(m) => {
+                let items = m
+                    .search_videos_with_filter(query, max_results, filter)
+                    .await?
+                    .into_iter()
+                    .map(SearchResultItem::Video)
+                    .collect();
+                Ok(Page::new(items, None))
+            }
+        }
+    }
+
+    /// Batch-enrich [`Video`] card metadata (duration, views, channel ID, live status) when supported.
+    pub async fn enrich_videos_batch(&self, videos: &mut [Video]) -> Result<()> {
+        match self {
+            Self::Live(c) => c.enrich_videos_batch(videos).await,
+            Self::Local(_) | Self::Mock(_) => Ok(()),
+        }
+    }
+
+    /// List public playlists belonging to a channel with pagination.
+    pub async fn list_channel_playlists_page(
+        &self,
+        channel_id: &str,
+        max_results: u32,
+        page_token: Option<&str>,
+    ) -> Result<Page<Playlist>> {
+        match self {
+            Self::Live(c) => {
+                c.list_channel_playlists_page(channel_id, max_results, page_token)
+                    .await
+            }
+            Self::Local(_) => Ok(Page::new(Vec::new(), None)),
+            Self::Mock(m) => {
+                let all = m.playlists.lock().unwrap();
+                Ok(crate::models::paginate_slice(&all, max_results, page_token))
+            }
+        }
+    }
+
+    /// Fetch replies for a top-level comment thread.
+    pub async fn fetch_comment_replies(
+        &self,
+        parent_id: &str,
+        max_results: u32,
+    ) -> Result<Vec<Comment>> {
+        match self {
+            Self::Live(c) => c.fetch_comment_replies(parent_id, max_results).await,
+            Self::Local(_) | Self::Mock(_) => Ok(Vec::new()),
+        }
     }
 
     /// Rate a video.

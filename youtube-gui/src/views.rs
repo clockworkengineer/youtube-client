@@ -222,17 +222,18 @@ pub fn draw_video_card_in_playlist(
             is_video_active_this,
             playback_progress,
             is_watched,
+            dearrow_clean_title,
         ) = {
             let s_lock = lock_state(state);
             let is_this_video = s_lock.player_state.matches_video(&video.id, &video.title);
-            let is_audio_backend =
-                s_lock.player_state.active_backend == ActiveBackend::InternalAudio;
+            let is_audio_backend = s_lock.player_state.active_backend
+                == ActiveBackend::InternalAudio
+                || (s_lock.player_state.active_backend == ActiveBackend::ExternalMpv
+                    && s_lock.player_state.mpv_audio_only);
             let is_buffering_this =
                 is_this_video && is_audio_backend && s_lock.player_state.buffering;
-            let is_audio_active_this = is_this_video
-                && is_audio_backend
-                && !s_lock.player_state.buffering
-                && s_lock.player_state.is_audio_loaded();
+            let is_audio_active_this =
+                is_this_video && !s_lock.player_state.buffering && s_lock.player_state.is_audio_loaded();
             let is_video_active_this = is_this_video && s_lock.player_state.is_video_active();
             (
                 s_lock
@@ -245,9 +246,11 @@ pub fn draw_video_card_in_playlist(
                 is_video_active_this,
                 s_lock.playback_positions.get(&video.id).cloned(),
                 s_lock.watched_video_ids.contains(&video.id),
+                s_lock.dearrow_titles.get(&video.id).cloned(),
             )
         };
         let mut card_clicked = false;
+        let mut channel_clicked = false;
 
         let _response = ui.group(|ui| {
             ui.horizontal(|ui| {
@@ -257,14 +260,16 @@ pub fn draw_video_card_in_playlist(
                     350.0
                 };
                 let max_title_width = (ui.available_width() - reserved_right - 125.0).max(140.0);
+                let mut open_hit_rect = egui::Rect::NOTHING;
                 let left_response = ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        if let Some(tex) = &texture {
+                        let thumb_rect = if let Some(tex) = &texture {
                             ui.add(
                                 egui::Image::from_texture(tex)
                                     .max_width(100.0)
                                     .max_height(100.0),
-                            );
+                            )
+                            .rect
                         } else {
                             let (rect, _response) = ui
                                 .allocate_exact_size(egui::vec2(100.0, 75.0), egui::Sense::hover());
@@ -280,7 +285,60 @@ pub fn draw_video_card_in_playlist(
                                 egui::FontId::proportional(40.0),
                                 egui::Color32::LIGHT_GRAY,
                             );
+                            rect
+                        };
+                        open_hit_rect = thumb_rect;
+
+                        // Overlay LIVE / UPCOMING / SHORT / Duration pill on bottom-right of thumbnail
+                        let badge_opt: Option<(String, egui::Color32)> = match video.live_status {
+                            Some(youtube_client_lib::LiveBroadcastStatus::Live) => {
+                                Some(("🔴 LIVE".to_string(), egui::Color32::from_rgb(215, 35, 35)))
+                            }
+                            Some(youtube_client_lib::LiveBroadcastStatus::Upcoming) => Some((
+                                "⏳ UPCOMING".to_string(),
+                                egui::Color32::from_rgb(180, 110, 20),
+                            )),
+                            _ => {
+                                if let Some(dur_str) = video.formatted_duration() {
+                                    let bg = if video.is_short() {
+                                        egui::Color32::from_rgb(140, 45, 165)
+                                    } else {
+                                        egui::Color32::from_rgba_unmultiplied(15, 16, 20, 220)
+                                    };
+                                    let label = if video.is_short() {
+                                        format!("⚡ {dur_str}")
+                                    } else {
+                                        dur_str
+                                    };
+                                    Some((label, bg))
+                                } else if video.is_short() {
+                                    Some((
+                                        "⚡ SHORT".to_string(),
+                                        egui::Color32::from_rgb(140, 45, 165),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            }
+                        };
+                        if let Some((badge_text, badge_bg)) = badge_opt {
+                            let galley = ui.painter().layout_no_wrap(
+                                badge_text,
+                                egui::FontId::proportional(10.5),
+                                egui::Color32::WHITE,
+                            );
+                            let pad = egui::vec2(5.0, 2.0);
+                            let pill_size = galley.size() + pad * 2.0;
+                            let pill_min = egui::pos2(
+                                (thumb_rect.right() - pill_size.x - 3.0).max(thumb_rect.left()),
+                                (thumb_rect.bottom() - pill_size.y - 3.0).max(thumb_rect.top()),
+                            );
+                            let pill_rect = egui::Rect::from_min_size(pill_min, pill_size);
+                            ui.painter().rect_filled(pill_rect, 3.0, badge_bg);
+                            ui.painter()
+                                .galley(pill_rect.min + pad, galley, egui::Color32::WHITE);
                         }
+
                         if let Some(ref prog) = playback_progress {
                             if prog.duration_secs > 0.0 && prog.position_secs > 2.0 {
                                 let pct = (prog.position_secs / prog.duration_secs).clamp(0.0, 1.0);
@@ -298,21 +356,59 @@ pub fn draw_video_card_in_playlist(
 
                     ui.vertical(|ui| {
                         ui.set_max_width(max_title_width);
-                        ui.label(
-                            egui::RichText::new(&video.title)
+                        let shown_title = dearrow_clean_title.as_deref().unwrap_or(&video.title);
+                        let title_resp = ui.label(
+                            egui::RichText::new(shown_title)
                                 .size(15.0)
                                 .strong()
                                 .color(egui::Color32::WHITE),
                         );
+                        open_hit_rect = open_hit_rect.union(title_resp.rect);
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if !video.channel_title.is_empty() {
+                                if video.channel_id.is_some() {
+                                    let ch_resp = ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(format!(
+                                                    "👤 {}",
+                                                    video.channel_title
+                                                ))
+                                                .size(12.0)
+                                                .color(egui::Color32::from_rgb(155, 195, 245)),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Open channel '{}'",
+                                            video.channel_title
+                                        ));
+                                    if ch_resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if ch_resp.clicked() {
+                                        channel_clicked = true;
+                                    }
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new(format!("👤 {}", video.channel_title))
+                                            .size(12.0)
+                                            .color(egui::Color32::from_rgb(175, 190, 215)),
+                                    );
+                                }
+                                ui.add_space(10.0);
+                            }
+                            if let Some(views) = video.view_count {
                                 ui.label(
-                                    egui::RichText::new(format!("👤 {}", video.channel_title))
-                                        .size(12.0)
-                                        .color(egui::Color32::from_rgb(175, 190, 215)),
+                                    egui::RichText::new(format!(
+                                        "👁 {} views",
+                                        youtube_client_lib::utils::format_metric_compact(views)
+                                    ))
+                                    .size(11.5)
+                                    .color(egui::Color32::from_rgb(155, 160, 172)),
                                 );
-                                ui.add_space(12.0);
+                                ui.add_space(10.0);
                             }
                             let date = if video.published_at.len() >= 10 {
                                 &video.published_at[..10]
@@ -342,9 +438,14 @@ pub fn draw_video_card_in_playlist(
                     });
                 });
 
+                let interact_rect = if open_hit_rect.is_positive() {
+                    open_hit_rect
+                } else {
+                    left_response.response.rect
+                };
                 let left_interact = ui
                     .interact(
-                        left_response.response.rect,
+                        interact_rect,
                         left_response.response.id.with("click"),
                         egui::Sense::click(),
                     )
@@ -358,6 +459,105 @@ pub fn draw_video_card_in_playlist(
                 if left_interact.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
+
+                // Universal Right-Click Context Menu scoped to thumbnail/title (never overlaps right-side buttons!)
+                left_interact.context_menu(|ui| {
+                    ui.label(
+                        egui::RichText::new(youtube_client_lib::utils::truncate(&video.title, 46))
+                            .strong()
+                            .small(),
+                    );
+                    ui.separator();
+                    if ui.button("▶ Stream Video (MPV)").clicked() {
+                        *action = PendingAction::StreamVideo {
+                            video_id: video.id.clone(),
+                            start_secs: playback_progress.as_ref().map(|p| p.position_secs),
+                        };
+                        ui.close_menu();
+                    }
+                    if ui.button("🪟 Open in Floating PiP").clicked() {
+                        *action = PendingAction::StreamVideoPip {
+                            video_id: video.id.clone(),
+                            start_secs: playback_progress.as_ref().map(|p| p.position_secs),
+                        };
+                        ui.close_menu();
+                    }
+                    if ui.button("🎧 Listen Instant Audio").clicked() {
+                        *action = PendingAction::StreamAudioDirect {
+                            video_id: video.id.clone(),
+                            title: video.title.clone(),
+                            start_secs: playback_progress.as_ref().map(|p| p.position_secs),
+                        };
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("⏭ Play Next in Queue").clicked() {
+                        *action = PendingAction::EnqueueVideo {
+                            item: youtube_client_lib::QueueItem::from_video(video, false),
+                            play_next: true,
+                        };
+                        ui.close_menu();
+                    }
+                    if ui.button("➕ Add to Up Next Queue").clicked() {
+                        *action = PendingAction::EnqueueVideo {
+                            item: youtube_client_lib::QueueItem::from_video(video, false),
+                            play_next: false,
+                        };
+                        ui.close_menu();
+                    }
+                    if ui.button("🕒 Save / Remove Watch Later").clicked() {
+                        *action = PendingAction::ToggleWatchLater {
+                            video: video.clone(),
+                        };
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button(if is_watched {
+                            "○ Mark as Unwatched"
+                        } else {
+                            "✔ Mark as Watched"
+                        })
+                        .clicked()
+                    {
+                        *action = PendingAction::ToggleWatched {
+                            video_id: video.id.clone(),
+                        };
+                        ui.close_menu();
+                    }
+                    if let Some(ref cid) = video.channel_id {
+                        if ui
+                            .button(format!("👤 Open Channel ({})", video.channel_title))
+                            .clicked()
+                        {
+                            *action = PendingAction::LoadChannel {
+                                id: cid.clone(),
+                                title: video.channel_title.clone(),
+                                description: String::new(),
+                            };
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("📋 Copy YouTube Link").clicked() {
+                        ui.output_mut(|o| {
+                            o.copied_text = format!("https://www.youtube.com/watch?v={}", video.id);
+                        });
+                        ui.close_menu();
+                    }
+                    if !video.channel_title.trim().is_empty()
+                        && ui
+                            .button(
+                                egui::RichText::new(format!("🚫 Block '{}'", video.channel_title))
+                                    .color(egui::Color32::from_rgb(255, 120, 120)),
+                            )
+                            .clicked()
+                    {
+                        *action = PendingAction::BlockChannel {
+                            channel_title: video.channel_title.clone(),
+                        };
+                        ui.close_menu();
+                    }
+                });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((pl_id, pl_title)) = playlist_context {
@@ -687,7 +887,15 @@ pub fn draw_video_card_in_playlist(
             });
         });
 
-        if card_clicked && matches!(action, PendingAction::None) {
+        if channel_clicked && matches!(action, PendingAction::None) {
+            if let Some(ref cid) = video.channel_id {
+                *action = PendingAction::LoadChannel {
+                    id: cid.clone(),
+                    title: video.channel_title.clone(),
+                    description: String::new(),
+                };
+            }
+        } else if card_clicked && matches!(action, PendingAction::None) {
             *action = PendingAction::LoadVideoDetails {
                 video: video.clone(),
             };
@@ -869,6 +1077,7 @@ mod tests {
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            pro: crate::types::ProClientState::default(),
         }));
         let http = youtube_client_lib::utils::default_http_client();
         let (audio_tx, _audio_rx) = mpsc::channel();
@@ -880,6 +1089,7 @@ mod tests {
             thumbnail_url: String::new(),
             channel_title: "MaxRichterVEVO".into(),
             playlist_item_id: Some("UExfMTIzNDU2Nzg".into()),
+            ..Default::default()
         }])));
 
         let ctx = egui::Context::default();

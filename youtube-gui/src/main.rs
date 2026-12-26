@@ -11,7 +11,9 @@
 
 mod actions;
 mod constants;
+mod embedded_mpv;
 mod handlers;
+mod os_integration;
 mod playback_controller;
 mod player;
 mod theme;
@@ -170,6 +172,19 @@ impl YoutubeGuiApp {
             last_feed_refresh: None,
             distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
             dep_health,
+            pro: ProClientState {
+                persistent_downloads: youtube_client_lib::PersistentDownloadQueue::load_from_file(
+                    &youtube_client_lib::resolve_app_data_path("download_queue.json"),
+                ),
+                persistent_downloads_path: youtube_client_lib::resolve_app_data_path(
+                    "download_queue.json",
+                ),
+                auto_sync_store: youtube_client_lib::AutoSyncStore::load_from_file(
+                    &youtube_client_lib::resolve_app_data_path("auto_sync_rules.json"),
+                ),
+                auto_sync_path: youtube_client_lib::resolve_app_data_path("auto_sync_rules.json"),
+                ..Default::default()
+            },
         }));
 
         let http_client = youtube_client_lib::utils::default_http_client();
@@ -438,6 +453,25 @@ impl eframe::App for YoutubeGuiApp {
                 s.active_profile.clone(),
             )
         };
+        {
+            let mut s = lock_state(&self.state);
+            if !s.pro.picked_paths.is_empty() {
+                for (target, path) in s.pro.picked_paths.drain() {
+                    let s_path = path.to_string_lossy().to_string();
+                    match target {
+                        FilePickerTarget::DownloadsDir => self.settings_form.downloads_dir = s_path,
+                        FilePickerTarget::PlayerPath => self.settings_form.player_path = s_path,
+                        FilePickerTarget::CookiesFile => self.settings_form.cookies_file = s_path,
+                        FilePickerTarget::ImportSubscriptions => {
+                            self.settings_form.import_file_path = s_path
+                        }
+                        FilePickerTarget::RestoreBackup => {
+                            self.settings_form.backup_file_path = s_path
+                        }
+                    }
+                }
+            }
+        }
         let mut action = PendingAction::None;
         let top_search_id = egui::Id::new("global_top_search_input");
         let mut focus_top_search = false;
@@ -462,9 +496,12 @@ impl eframe::App for YoutubeGuiApp {
                     }
                 }
 
-                // Ctrl+F focuses top search bar
+                // Ctrl+F focuses top search bar; Ctrl+B toggles left navigation sidebar
                 if i.modifiers.command && i.key_pressed(egui::Key::F) {
                     focus_top_search = true;
+                }
+                if i.modifiers.command && i.key_pressed(egui::Key::B) {
+                    action = PendingAction::ToggleSidebar;
                 }
 
                 // F5 or Ctrl+R refreshes current view
@@ -533,7 +570,21 @@ impl eframe::App for YoutubeGuiApp {
                         }
                     }
 
-                    // Alt+1..7 switches top navigation tabs
+                    // Alt+1..8 switches top navigation tabs; F7/F8/F9 global media transport keys
+                    if i.key_pressed(egui::Key::F7) {
+                        action = PendingAction::PlayPrevInQueue;
+                    } else if i.key_pressed(egui::Key::F8) && !player_title.is_empty() {
+                        use crate::playback_controller::PlaybackController;
+                        HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone())
+                            .toggle_pause(ctx);
+                    } else if i.key_pressed(egui::Key::F9) {
+                        action = PendingAction::PlayNextInQueue;
+                    }
+
+                    if i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::M) {
+                        action = PendingAction::ToggleMiniPlayerMode;
+                    }
+
                     if i.modifiers.alt {
                         if i.key_pressed(egui::Key::Num1) {
                             action = PendingAction::GoToSubscriptions;
@@ -588,10 +639,21 @@ impl eframe::App for YoutubeGuiApp {
                 }
             }
 
+            let (mpv_audio_only, audio_loudnorm, audio_silence_trim, stream_max_height, mpv_tracks) = {
+                let s = lock_state(&self.state);
+                (
+                    s.player_state.mpv_audio_only,
+                    s.pro.audio_loudnorm,
+                    s.pro.audio_silence_trim,
+                    s.pro.stream_max_height,
+                    s.pro.mpv_tracks.clone(),
+                )
+            };
             let controller =
                 HybridPlaybackController::new(self.state.clone(), self.audio_tx.clone());
             let dock_params = PlayerDockParams {
                 active_backend: player_active_backend,
+                mpv_audio_only,
                 title: &player_title,
                 video_id: player_video_id.as_deref(),
                 playing: player_playing,
@@ -606,6 +668,10 @@ impl eframe::App for YoutubeGuiApp {
                 sleep_remaining_secs,
                 ab_loop: player_ab_loop,
                 sponsor_segments: &player_sponsor_segments,
+                audio_loudnorm,
+                audio_silence_trim,
+                stream_max_height,
+                mpv_tracks: &mpv_tracks,
             };
             if let Some(a) = render_player_dock(
                 ctx,
@@ -618,9 +684,124 @@ impl eframe::App for YoutubeGuiApp {
             }
         }
 
+        // Optional Collapsible Left Navigation Sidebar (`Ctrl+B` or `☰` button)
+        let (show_sidebar, active_dl_count) = {
+            let s = lock_state(&self.state);
+            let active_dls = s
+                .downloads
+                .values()
+                .filter(|st| {
+                    matches!(
+                        st,
+                        youtube_client_lib::utils::DownloadStatus::Downloading { .. }
+                    )
+                })
+                .count();
+            (s.pro.show_sidebar, active_dls)
+        };
+        if !is_login && show_sidebar {
+            egui::SidePanel::left("pro_left_nav_sidebar")
+                .resizable(false)
+                .exact_width(185.0)
+                .show(ctx, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("👤 {active_profile}"))
+                                .strong()
+                                .color(egui::Color32::from_rgb(135, 205, 255)),
+                        );
+                        if youtube_client_lib::is_portable_mode() {
+                            ui.label(
+                                egui::RichText::new("🎒 Portable")
+                                    .small()
+                                    .color(egui::Color32::from_rgb(130, 235, 160)),
+                            );
+                        }
+                    });
+                    ui.separator();
+                    let nav_rows = [
+                        (
+                            matches!(
+                                current_view,
+                                View::Subscriptions | View::ChannelVideos { .. }
+                            ),
+                            "📺 Subscriptions".to_string(),
+                            PendingAction::GoToSubscriptions,
+                        ),
+                        (
+                            matches!(current_view, View::NewVideos),
+                            if unwatched_new_count > 0 {
+                                format!("🆕 New Videos ({unwatched_new_count})")
+                            } else {
+                                "🆕 New Videos".to_string()
+                            },
+                            PendingAction::GoToNewVideos,
+                        ),
+                        (
+                            matches!(
+                                current_view,
+                                View::Playlists { .. } | View::PlaylistVideos { .. }
+                            ),
+                            "📂 Playlists".to_string(),
+                            PendingAction::LoadPlaylists,
+                        ),
+                        (
+                            matches!(current_view, View::Downloads),
+                            if active_dl_count > 0 {
+                                format!("⬇ Downloads ({active_dl_count})")
+                            } else {
+                                "⬇ Downloads".to_string()
+                            },
+                            PendingAction::GoToDownloads,
+                        ),
+                        (
+                            matches!(current_view, View::Library),
+                            "📁 Offline Library".to_string(),
+                            PendingAction::GoToLibrary,
+                        ),
+                        (
+                            matches!(current_view, View::History),
+                            "⏱ Watch History".to_string(),
+                            PendingAction::GoToHistory,
+                        ),
+                        (
+                            matches!(current_view, View::Settings),
+                            "⚙ Settings".to_string(),
+                            PendingAction::GoToSettings,
+                        ),
+                        (
+                            matches!(current_view, View::About),
+                            "ℹ About".to_string(),
+                            PendingAction::GoToAbout,
+                        ),
+                    ];
+                    for (selected, label, nav_act) in nav_rows {
+                        if ui
+                            .add_sized([168.0, 26.0], egui::SelectableLabel::new(selected, label))
+                            .clicked()
+                        {
+                            action = nav_act;
+                        }
+                        ui.add_space(2.0);
+                    }
+                    ui.separator();
+                    if ui.button("🪟 Toggle Mini-Player").clicked() {
+                        action = PendingAction::ToggleMiniPlayerMode;
+                    }
+                });
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             if !matches!(current_view, View::Login) {
                 ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(show_sidebar, "☰")
+                        .on_hover_text("Toggle Left Navigation Sidebar (Ctrl+B)")
+                        .clicked()
+                    {
+                        action = PendingAction::ToggleSidebar;
+                    }
                     ui.label("🔍 Search YouTube:");
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.search_input)
@@ -628,6 +809,12 @@ impl eframe::App for YoutubeGuiApp {
                             .hint_text("Search videos or channels (Ctrl+F / /)...")
                             .desired_width(260.0),
                     );
+                    if response.changed() {
+                        let q = self.search_input.trim().to_string();
+                        if q.len() >= 2 {
+                            spawn_request_search_suggestions(self.state.clone(), ctx.clone(), q);
+                        }
+                    }
                     if focus_top_search {
                         response.request_focus();
                     }
@@ -1237,6 +1424,7 @@ mod gui_coverage_tests {
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            pro: ProClientState::default(),
         }))
     }
 
@@ -1665,6 +1853,7 @@ mod gui_actions_and_branches_tests {
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            pro: ProClientState::default(),
         }));
         (state, mock)
     }

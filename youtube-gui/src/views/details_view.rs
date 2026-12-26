@@ -76,6 +76,7 @@ pub fn render_details_view(
         dearrow_title,
         distraction_free,
         parent_playlist,
+        docked_theater,
     ) = {
         let s_lock = lock_state(state);
         let parent_pl = s_lock.view_history.iter().rev().find_map(|v| match v {
@@ -101,8 +102,30 @@ pub fn render_details_view(
             s_lock.dearrow_titles.get(&video.id).cloned(),
             s_lock.distraction_free_mode,
             parent_pl,
+            s_lock.pro.docked_theater_mode,
         )
     };
+
+    if docked_theater {
+        let is_playing_this =
+            player_state.is_video_active() && player_state.matches_video(&video.id, &video.title);
+        let start = playback_progress
+            .as_ref()
+            .filter(|p| p.position_secs > 5.0)
+            .map(|p| p.position_secs);
+        let (_stage_rect, stage_act) = crate::embedded_mpv::render_docked_theater_stage(
+            ui,
+            ctx,
+            &video.id,
+            dearrow_title.as_deref().unwrap_or(&video.title),
+            is_playing_this,
+            start,
+        );
+        if let Some(a) = stage_act {
+            action = Some(a);
+        }
+        ui.add_space(10.0);
+    }
 
     ui.horizontal(|ui| {
         let texture =
@@ -794,6 +817,21 @@ pub fn render_details_view(
                 }
 
                 if ui
+                    .selectable_label(
+                        docked_theater,
+                        egui::RichText::new("🎬 Theater Stage")
+                            .color(egui::Color32::from_rgb(135, 220, 175))
+                            .strong(),
+                    )
+                    .on_hover_text(
+                        "Toggle in-window 16:9 Docked Theater Stage above video details & transcript",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::ToggleDockedTheater);
+                }
+
+                if ui
                     .button(
                         egui::RichText::new("🪟 PiP")
                             .color(egui::Color32::from_rgb(200, 170, 255))
@@ -887,6 +925,19 @@ pub fn render_details_view(
                 }
 
                 ui.separator();
+                if ui
+                    .button("🔬 Inspect Formats")
+                    .on_hover_text(
+                        "Inspect all exact codecs (AV1/VP9/H.264), FPS, HDR, dubbed audio languages & subtitles via yt-dlp",
+                    )
+                    .clicked()
+                {
+                    action = Some(PendingAction::InspectVideoFormats {
+                        video_id: video.id.clone(),
+                    });
+                }
+
+                ui.separator();
                 ui.label("📂 Add to Playlist:");
                 match playlists {
                     None => {
@@ -947,6 +998,86 @@ pub fn render_details_view(
                     }
                 }
             });
+
+            // Stream Format & Codec Matrix Inspector Panel (Phase 3)
+            let (inspecting_this, matrix_opt) = {
+                let s = lock_state(state);
+                let is_this =
+                    s.pro.inspecting_formats_for.as_deref() == Some(video.id.as_str());
+                (
+                    is_this,
+                    if is_this {
+                        s.pro.inspected_formats.clone()
+                    } else {
+                        None
+                    },
+                )
+            };
+            if inspecting_this {
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new("🔬 Stream Format, Codec & Dub Matrix")
+                            .strong()
+                            .color(egui::Color32::from_rgb(140, 215, 255)),
+                    );
+                    match matrix_opt {
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Querying YouTube adaptive stream manifest...");
+                            });
+                        }
+                        Some(Err(e)) => {
+                            ui.colored_label(egui::Color32::from_rgb(255, 110, 110), e);
+                        }
+                        Some(Ok(matrix)) => {
+                            if !matrix.subtitles.is_empty() {
+                                let langs = matrix
+                                    .subtitles
+                                    .iter()
+                                    .take(10)
+                                    .map(|s| {
+                                        if s.is_auto {
+                                            format!("{} (auto)", s.lang)
+                                        } else {
+                                            s.lang.clone()
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(
+                                    egui::RichText::new(format!("💬 Subtitles available: {langs}"))
+                                        .small()
+                                        .color(egui::Color32::LIGHT_GRAY),
+                                );
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_source("format_matrix_scroll")
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for fmt in matrix.formats.iter().take(25) {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(fmt.summary_label())
+                                                    .monospace()
+                                                    .size(11.5),
+                                            );
+                                            if ui.small_button("⬇ Download").clicked() {
+                                                action =
+                                                    Some(PendingAction::SpawnCustomFormatDownload {
+                                                        video: video.clone(),
+                                                        format_selector: fmt.ytdlp_selector(),
+                                                        is_audio: fmt.is_audio_only(),
+                                                    });
+                                            }
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                });
+            }
         });
     });
 
@@ -1077,19 +1208,39 @@ pub fn render_details_view(
     );
     ui.data_mut(|d| d.insert_temp(bm_input_id, bm_note));
 
-    // Interactive Searchable Transcript
-    let transcript_state = {
+    // Interactive Searchable Karaoke-Synced Transcript + Study Digest
+    let (transcript_state, digest_opt) = {
         let s_lock = lock_state(state);
-        s_lock.transcripts.get(&video.id).cloned()
+        (
+            s_lock.transcripts.get(&video.id).cloned(),
+            s_lock.pro.transcript_digests.get(&video.id).cloned(),
+        )
     };
     let tr_query_id = ui.make_persistent_id(("transcript_search_q", &video.id));
+    let tr_follow_id = ui.make_persistent_id(("transcript_follow_live", &video.id));
+    let tr_ask_id = ui.make_persistent_id(("transcript_ask_q", &video.id));
     let mut tr_query = ui
         .data_mut(|d| d.get_temp::<String>(tr_query_id))
         .unwrap_or_default();
+    let mut tr_follow_live = ui
+        .data_mut(|d| d.get_temp::<bool>(tr_follow_id))
+        .unwrap_or(true);
+    let mut tr_ask_input = ui
+        .data_mut(|d| d.get_temp::<String>(tr_ask_id))
+        .unwrap_or_default();
+    let live_pos_this = if player_state.matches_video(&video.id, &video.title) {
+        Some(player_state.position_secs as f64)
+    } else {
+        None
+    };
+
     ui.add_space(6.0);
     let tr_title = match &transcript_state {
-        Some(Ok(cues)) => format!("📜 Interactive Transcript ({} cues)", cues.len()),
-        _ => "📜 Interactive Transcript".to_string(),
+        Some(Ok(cues)) => format!(
+            "📜 Live Karaoke Transcript & Study Digest ({} cues)",
+            cues.len()
+        ),
+        _ => "📜 Live Karaoke Transcript & Study Digest".to_string(),
     };
     ui.collapsing(tr_title, |ui| match &transcript_state {
         None => {
@@ -1114,12 +1265,13 @@ pub fn render_details_view(
             }
         }
         Some(Ok(cues)) => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut tr_query)
                         .hint_text("Search transcript text...")
-                        .desired_width(220.0),
+                        .desired_width(180.0),
                 );
+                ui.checkbox(&mut tr_follow_live, "🎯 Follow Live");
                 if ui.small_button("📋 Copy Text").clicked() {
                     let text = youtube_client_lib::format_transcript_text(cues);
                     ui.output_mut(|o| o.copied_text = text);
@@ -1128,19 +1280,128 @@ pub fn render_details_view(
                     let srt = youtube_client_lib::format_transcript_srt(cues);
                     ui.output_mut(|o| o.copied_text = srt);
                 }
+                if ui
+                    .small_button("📝 Copy Study Notes (.md)")
+                    .on_hover_text("Copy Markdown document combining Video URL, Bookmarks, Takeaways & Transcript")
+                    .clicked()
+                {
+                    let mut md = format!(
+                        "# {}\n- URL: https://www.youtube.com/watch?v={}\n\n",
+                        video.title, video.id
+                    );
+                    let bm_md = lock_state(state)
+                        .bookmarks
+                        .export_markdown(&video.id, &video.title);
+                    if !bm_md.trim().is_empty() {
+                        md.push_str(&bm_md);
+                        md.push('\n');
+                    }
+                    if let Some(ref dg) = digest_opt {
+                        md.push_str("## Key Takeaways\n");
+                        for pt in &dg.key_points {
+                            md.push_str(&format!("- **[{}]** {}\n", pt.timestamp_label, pt.text));
+                        }
+                        md.push('\n');
+                    }
+                    md.push_str("## Transcript\n");
+                    md.push_str(&youtube_client_lib::format_transcript_text(cues));
+                    ui.output_mut(|o| o.copied_text = md);
+                }
+                if ui
+                    .small_button(
+                        egui::RichText::new("🧠 Key Takeaways")
+                            .color(egui::Color32::from_rgb(145, 225, 175)),
+                    )
+                    .on_hover_text("Generate clickable [MM:SS] takeaways (uses Local Ollama if running, or instant offline extractive engine)")
+                    .clicked()
+                {
+                    action = Some(PendingAction::GenerateTranscriptDigest {
+                        video_id: video.id.clone(),
+                        video_title: video.title.clone(),
+                        question: None,
+                    });
+                }
             });
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut tr_ask_input)
+                        .hint_text("Ask a question about this video's transcript...")
+                        .desired_width(280.0),
+                );
+                let can_ask = !tr_ask_input.trim().is_empty();
+                if ui
+                    .add_enabled(can_ask, egui::Button::new("🔎 Ask Video"))
+                    .clicked()
+                {
+                    action = Some(PendingAction::GenerateTranscriptDigest {
+                        video_id: video.id.clone(),
+                        video_title: video.title.clone(),
+                        question: Some(tr_ask_input.trim().to_string()),
+                    });
+                }
+            });
+
+            if let Some(ref dg) = digest_opt {
+                ui.add_space(4.0);
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("🧠 Digest — {}", dg.provider_label))
+                            .strong()
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(140, 225, 175)),
+                    );
+                    if let Some(ref ans) = dg.answer {
+                        ui.label(egui::RichText::new(ans).size(12.0));
+                        ui.separator();
+                    }
+                    for pt in &dg.key_points {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button(format!("⏱ {}", pt.timestamp_label))
+                                .clicked()
+                            {
+                                if let Some(a) = jump_to_timestamp(
+                                    &video.id,
+                                    pt.timestamp_secs,
+                                    player_state,
+                                    audio_tx,
+                                ) {
+                                    action = Some(a);
+                                }
+                            }
+                            ui.label(egui::RichText::new(&pt.text).size(12.0));
+                        });
+                    }
+                });
+            }
+
             ui.add_space(4.0);
             let matches = youtube_client_lib::search_cues(cues, &tr_query);
+            let active_idx = live_pos_this.and_then(|pos| {
+                matches
+                    .iter()
+                    .enumerate()
+                    .rfind(|(_, c)| c.start_secs <= pos + 0.25)
+                    .map(|(i, _)| i)
+            });
             egui::ScrollArea::vertical()
                 .id_source(("transcript_scroll", &video.id))
-                .max_height(180.0)
+                .max_height(195.0)
                 .show(ui, |ui| {
-                    for cue in matches.iter().take(200) {
-                        ui.horizontal_wrapped(|ui| {
+                    for (idx, cue) in matches.iter().take(300).enumerate() {
+                        let is_active_cue = active_idx == Some(idx);
+                        let row = ui.horizontal_wrapped(|ui| {
                             let ts =
                                 youtube_client_lib::utils::format_time_mmss(cue.start_secs as f32);
+                            let btn_label = if is_active_cue {
+                                format!("▶ {ts}")
+                            } else {
+                                format!("⏱ {ts}")
+                            };
                             if ui
-                                .small_button(format!("⏱ {ts}"))
+                                .small_button(btn_label)
                                 .on_hover_text("Jump to this transcript cue")
                                 .clicked()
                             {
@@ -1153,15 +1414,29 @@ pub fn render_details_view(
                                     action = Some(a);
                                 }
                             }
-                            ui.label(&cue.text);
+                            let txt = if is_active_cue {
+                                egui::RichText::new(&cue.text)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(125, 245, 165))
+                            } else {
+                                egui::RichText::new(&cue.text)
+                            };
+                            ui.label(txt);
                         });
+                        if is_active_cue && tr_follow_live && player_state.playing && tr_query.is_empty() {
+                            row.response.scroll_to_me(Some(egui::Align::Center));
+                        }
                     }
                 });
         }
     });
-    ui.data_mut(|d| d.insert_temp(tr_query_id, tr_query));
+    ui.data_mut(|d| {
+        d.insert_temp(tr_query_id, tr_query);
+        d.insert_temp(tr_follow_id, tr_follow_live);
+        d.insert_temp(tr_ask_id, tr_ask_input);
+    });
 
-    // 2-Click Clip Downloader (--download-sections)
+    // Visual Timeline Range Clipper & 2-Click Clip Downloader (--download-sections)
     let clip_start_id = ui.make_persistent_id(("clip_start", &video.id));
     let clip_end_id = ui.make_persistent_id(("clip_end", &video.id));
     let mut clip_start = ui
@@ -1171,7 +1446,7 @@ pub fn render_details_view(
         .data_mut(|d| d.get_temp::<String>(clip_end_id))
         .unwrap_or_else(|| "00:30".to_string());
     ui.add_space(6.0);
-    ui.collapsing("✂ Download Clip (Time Range)", |ui| {
+    ui.collapsing("✂ Visual Timeline Clipper (Time Range)", |ui| {
         let cur_pos = if player_state.current_video_id.as_deref() == Some(video.id.as_str()) {
             player_state.position_secs
         } else {
@@ -1180,6 +1455,59 @@ pub fn render_details_view(
                 .map(|p| p.position_secs)
                 .unwrap_or(0.0)
         };
+        let total_dur_f = details
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|d| d.duration_seconds as f32)
+            .or_else(|| video.duration_seconds.map(|d| d as f32))
+            .unwrap_or(player_state.duration_secs)
+            .max(30.0);
+
+        let mut start_s = youtube_client_lib::parse_timestamp_token(&clip_start)
+            .map(|v| v as f32)
+            .unwrap_or(0.0)
+            .clamp(0.0, total_dur_f);
+        let mut end_s = youtube_client_lib::parse_timestamp_token(&clip_end)
+            .map(|v| v as f32)
+            .unwrap_or((start_s + 30.0).min(total_dur_f))
+            .clamp(0.0, total_dur_f);
+
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Drag Range:")
+                    .small()
+                    .color(egui::Color32::GRAY),
+            );
+            if ui
+                .add(
+                    egui::Slider::new(&mut start_s, 0.0..=total_dur_f)
+                        .text("Start")
+                        .show_value(false),
+                )
+                .changed()
+            {
+                if end_s <= start_s + 1.0 {
+                    end_s = (start_s + 5.0).min(total_dur_f);
+                    clip_end = youtube_client_lib::utils::format_time_mmss(end_s);
+                }
+                clip_start = youtube_client_lib::utils::format_time_mmss(start_s);
+            }
+            if ui
+                .add(
+                    egui::Slider::new(&mut end_s, 0.0..=total_dur_f)
+                        .text("End")
+                        .show_value(false),
+                )
+                .changed()
+            {
+                if end_s <= start_s {
+                    start_s = (end_s - 5.0).max(0.0);
+                    clip_start = youtube_client_lib::utils::format_time_mmss(start_s);
+                }
+                clip_end = youtube_client_lib::utils::format_time_mmss(end_s);
+            }
+        });
+
         ui.horizontal_wrapped(|ui| {
             ui.label("Start:");
             ui.add(egui::TextEdit::singleline(&mut clip_start).desired_width(68.0));
@@ -1199,7 +1527,18 @@ pub fn render_details_view(
             {
                 clip_end = youtube_client_lib::utils::format_time_mmss(cur_pos);
             }
-            if ui.small_button("✂ Clip MP4").clicked() {
+            if ui
+                .small_button("▶ Jump Start")
+                .on_hover_text("Seek player to clip start timestamp")
+                .clicked()
+            {
+                if let Some(a) =
+                    jump_to_timestamp(&video.id, start_s as f64, player_state, audio_tx)
+                {
+                    action = Some(a);
+                }
+            }
+            if ui.small_button("✂ Export MP4").clicked() {
                 action = Some(PendingAction::DownloadClip {
                     video: video.clone(),
                     start: clip_start.clone(),
@@ -1207,7 +1546,7 @@ pub fn render_details_view(
                     is_audio: false,
                 });
             }
-            if ui.small_button("✂ Clip MP3").clicked() {
+            if ui.small_button("✂ Export MP3").clicked() {
                 action = Some(PendingAction::DownloadClip {
                     video: video.clone(),
                     start: clip_start.clone(),
@@ -1432,6 +1771,22 @@ pub fn render_details_view(
                                                 }
                                             );
                                             ui.collapsing(label, |ui| {
+                                                if comment.replies.len()
+                                                    < comment.reply_count as usize
+                                                    && !comment.id.is_empty()
+                                                    && ui
+                                                        .small_button(format!(
+                                                            "📥 Load All {} Replies",
+                                                            comment.reply_count
+                                                        ))
+                                                        .clicked()
+                                                {
+                                                    action =
+                                                        Some(PendingAction::LoadCommentReplies {
+                                                            video_id: video.id.clone(),
+                                                            parent_id: comment.id.clone(),
+                                                        });
+                                                }
                                                 if comment.replies.is_empty() {
                                                     ui.label(
                                                         egui::RichText::new(

@@ -3,10 +3,13 @@ use std::sync::{Arc, Mutex};
 
 use crate::actions::{
     fetch_playlist_videos, fetch_search_results, fetch_videos, spawn_add_to_playlist,
-    spawn_create_playlist, spawn_delete_playlist, spawn_download_clip, spawn_fetch_comments,
-    spawn_fetch_more_comments, spawn_fetch_new_videos, spawn_fetch_playlists,
-    spawn_fetch_subscriptions, spawn_fetch_transcript, spawn_post_comment, spawn_rate_video,
-    spawn_remove_from_playlist, spawn_subscribe, spawn_unsubscribe,
+    spawn_create_playlist, spawn_delete_playlist, spawn_download_clip,
+    spawn_fetch_channel_playlists, spawn_fetch_comments, spawn_fetch_more_comments,
+    spawn_fetch_new_videos, spawn_fetch_playlists, spawn_fetch_subscriptions,
+    spawn_fetch_transcript, spawn_load_all_playlist_videos, spawn_load_more_channel_videos,
+    spawn_load_more_playlist_videos, spawn_load_more_playlists, spawn_load_more_search_results,
+    spawn_post_comment, spawn_rate_video, spawn_remove_from_playlist,
+    spawn_request_search_suggestions, spawn_subscribe, spawn_unsubscribe,
 };
 use crate::types::{AppState, PendingAction, View, lock_state};
 
@@ -834,6 +837,304 @@ pub fn handle_library_action(
                 Err(e) => s.set_toast(format!("Failed to export watch history: {e}"), true),
             }
             ctx.request_repaint();
+            true
+        }
+        PendingAction::LoadMoreChannelVideos {
+            channel_id,
+            page_token,
+        } => {
+            spawn_load_more_channel_videos(
+                state.clone(),
+                ctx.clone(),
+                channel_id.clone(),
+                page_token.clone(),
+            );
+            true
+        }
+        PendingAction::FetchChannelPlaylists { channel_id } => {
+            spawn_fetch_channel_playlists(state.clone(), ctx.clone(), channel_id.clone());
+            true
+        }
+        PendingAction::LoadMoreSearchResults {
+            query,
+            filter,
+            page_token,
+        } => {
+            spawn_load_more_search_results(
+                state.clone(),
+                ctx.clone(),
+                query.clone(),
+                filter.clone(),
+                page_token.clone(),
+            );
+            true
+        }
+        PendingAction::RequestSearchSuggestions { prefix } => {
+            spawn_request_search_suggestions(state.clone(), ctx.clone(), prefix.clone());
+            true
+        }
+        PendingAction::LoadMorePlaylists { page_token } => {
+            spawn_load_more_playlists(state.clone(), ctx.clone(), page_token.clone());
+            true
+        }
+        PendingAction::LoadMorePlaylistVideos {
+            playlist_id,
+            page_token,
+        } => {
+            spawn_load_more_playlist_videos(
+                state.clone(),
+                ctx.clone(),
+                playlist_id.clone(),
+                page_token.clone(),
+            );
+            true
+        }
+        PendingAction::LoadAllPlaylistVideos { playlist_id } => {
+            spawn_load_all_playlist_videos(state.clone(), ctx.clone(), playlist_id.clone());
+            true
+        }
+        PendingAction::ClonePlaylistToLocal { playlist_id, title } => {
+            let pid = playlist_id.clone();
+            let t = title.clone();
+            let profile = {
+                let mut s = lock_state(state);
+                s.set_toast(format!("Backing up '{t}' to Local Playlists..."), false);
+                s.active_profile.clone()
+            };
+            ctx.request_repaint();
+            crate::actions::spawn_client_action(
+                state.clone(),
+                ctx.clone(),
+                "clone_playlist_to_local",
+                move |client| async move {
+                    let vids = client
+                        .list_playlist_videos(&pid, 50)
+                        .await
+                        .map_err(|e| format!("Failed to fetch playlist items: {e}"))?;
+                    let store = youtube_client_lib::LocalProfileStore::load_profile(&profile);
+                    let saved = store
+                        .save_playlist_snapshot(&format!("{t} (Local Backup)"), "", vids)
+                        .map_err(|e| format!("Failed to save local playlist backup: {e}"))?;
+                    Ok(saved)
+                },
+                |res, s, ctx| {
+                    match res {
+                        Ok(pl) => s.set_toast(
+                            format!(
+                                "Backed up {} videos into local playlist '{}'.",
+                                pl.video_count, pl.title
+                            ),
+                            false,
+                        ),
+                        Err(e) => s.set_toast(e, true),
+                    }
+                    ctx.request_repaint();
+                },
+            );
+            true
+        }
+        PendingAction::OpenLocalOrSmartPlaylist {
+            id,
+            title,
+            is_smart,
+        } => {
+            let mut s = lock_state(state);
+            let store = youtube_client_lib::LocalProfileStore::load_profile(&s.active_profile);
+            let vids = if *is_smart {
+                let rules = store.list_smart_playlists();
+                if let Some(rule) = rules.iter().find(|r| r.id == *id) {
+                    let mut candidates: Vec<youtube_client_lib::Video> = match &s.new_videos {
+                        Some(Ok(v)) => v.as_ref().clone(),
+                        _ => Vec::new(),
+                    };
+                    for (vid, prog) in &s.playback_positions {
+                        if !candidates.iter().any(|c| c.id == *vid) {
+                            let mut v = youtube_client_lib::Video::new(
+                                vid.clone(),
+                                prog.title
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Video ({vid})")),
+                                "",
+                                "",
+                                prog.thumbnail_url.clone().unwrap_or_else(|| {
+                                    format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                                }),
+                                prog.channel_title.clone().unwrap_or_default(),
+                            );
+                            if prog.duration_secs > 0.0 {
+                                v.duration_seconds = Some(prog.duration_secs as u64);
+                            }
+                            v.channel_id = prog.channel_id.clone();
+                            candidates.push(v);
+                        }
+                    }
+                    let in_prog: std::collections::HashSet<String> = s
+                        .playback_positions
+                        .iter()
+                        .filter(|(_, p)| p.position_secs > 5.0)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    rule.evaluate(&candidates, &s.watched_video_ids, &in_prog)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                store.list_playlist_videos(id)
+            };
+            s.pro.playlist_videos_next_page = None;
+            s.pro.loading_more_playlist_videos = false;
+            s.navigate_to(View::PlaylistVideos {
+                playlist_id: id.clone(),
+                playlist_title: title.clone(),
+                videos: Some(Ok(Arc::new(vids))),
+            });
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::DeduplicatePlaylist { playlist_id } => {
+            let mut s = lock_state(state);
+            let mut removed_count = 0usize;
+            if playlist_id.starts_with("local_") {
+                let store = youtube_client_lib::LocalProfileStore::load_profile(&s.active_profile);
+                if let Ok(n) = store.deduplicate_playlist(playlist_id) {
+                    removed_count = n;
+                }
+            }
+            if let View::PlaylistVideos {
+                playlist_id: cur_id,
+                videos: Some(Ok(list)),
+                ..
+            } = &mut s.current_view
+            {
+                if cur_id == playlist_id {
+                    let v = Arc::make_mut(list);
+                    let before = v.len();
+                    let mut seen = std::collections::HashSet::new();
+                    v.retain(|item| !item.id.trim().is_empty() && seen.insert(item.id.clone()));
+                    removed_count = removed_count.max(before.saturating_sub(v.len()));
+                }
+            }
+            s.set_toast(
+                if removed_count > 0 {
+                    format!("Removed {removed_count} duplicate/empty item(s) from playlist.")
+                } else {
+                    "No duplicate items found in this playlist.".to_string()
+                },
+                false,
+            );
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::ToggleMiniPlayerMode => {
+            let target_size = {
+                let mut s = lock_state(state);
+                s.pro.mini_player_mode = !s.pro.mini_player_mode;
+                if s.pro.mini_player_mode {
+                    let cur = ctx
+                        .input(|i| i.viewport().inner_rect.map(|r| [r.width(), r.height()]))
+                        .unwrap_or([1180.0, 780.0]);
+                    s.pro.saved_normal_window_size = Some(cur);
+                    s.set_toast(
+                        "Compact Mini-Player enabled (Ctrl+Shift+M to restore full window).",
+                        false,
+                    );
+                    egui::vec2(520.0, 210.0)
+                } else {
+                    let [w, h] = s.pro.saved_normal_window_size.unwrap_or([1180.0, 780.0]);
+                    s.set_toast("Restored full window layout.", false);
+                    egui::vec2(w, h)
+                }
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::GenerateTranscriptDigest {
+            video_id,
+            video_title,
+            question,
+        } => {
+            let cues_opt = {
+                let mut s = lock_state(state);
+                let c = s
+                    .transcripts
+                    .get(video_id)
+                    .and_then(|r| r.as_ref().ok())
+                    .cloned();
+                if c.is_some() {
+                    s.set_toast("Synthesizing transcript takeaways...", false);
+                } else {
+                    s.set_toast("Load the video transcript first.", true);
+                }
+                c
+            };
+            ctx.request_repaint();
+            if let Some(cues) = cues_opt {
+                let vid = video_id.clone();
+                let title = video_title.clone();
+                let q = question.clone();
+                let state_clone = state.clone();
+                let ctx_clone = ctx.clone();
+                tokio::spawn(async move {
+                    let http = youtube_client_lib::utils::default_http_client();
+                    let digest = youtube_client_lib::generate_smart_transcript_digest(
+                        &http,
+                        None,
+                        None,
+                        &title,
+                        &cues,
+                        q.as_deref(),
+                    )
+                    .await;
+                    let provider = digest.provider_label.clone();
+                    let mut s = lock_state(&state_clone);
+                    s.pro.transcript_digests.insert(vid, digest);
+                    s.set_toast(format!("Transcript digest ready ({provider})."), false);
+                    ctx_clone.request_repaint();
+                });
+            }
+            true
+        }
+        PendingAction::LoadCommentReplies {
+            video_id,
+            parent_id,
+        } => {
+            let vid = video_id.clone();
+            let pid = parent_id.clone();
+            let pid_cb = parent_id.clone();
+            crate::actions::spawn_client_action(
+                state.clone(),
+                ctx.clone(),
+                "fetch_comment_replies",
+                move |client| async move {
+                    client
+                        .fetch_comment_replies(&pid, 50)
+                        .await
+                        .map_err(|e| format!("Failed to fetch comment replies: {e}"))
+                },
+                move |res, s, ctx| {
+                    match res {
+                        Ok(replies) => {
+                            if let View::VideoDetails {
+                                video: cur_v,
+                                comments: Some(Ok(list)),
+                                ..
+                            } = &mut s.current_view
+                            {
+                                if cur_v.id == vid {
+                                    if let Some(thread) =
+                                        Arc::make_mut(list).iter_mut().find(|c| c.id == pid_cb)
+                                    {
+                                        thread.replies = replies;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
+                    ctx.request_repaint();
+                },
+            );
             true
         }
         _ => false,

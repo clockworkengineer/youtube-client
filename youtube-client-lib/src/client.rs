@@ -12,8 +12,8 @@ use crate::cache::MetadataCache;
 use crate::config::resolve_credentials;
 use crate::error::{Result, YoutubeError};
 use crate::models::{
-    ChannelDetails, Comment, Page, Playlist, Rating, SearchFilter, Subscription, Video,
-    VideoDetails,
+    ChannelDetails, Comment, LiveBroadcastStatus, Page, Playlist, Rating, SearchFilter,
+    SearchResultItem, Subscription, Video, VideoDetails,
 };
 use crate::quota::QuotaTracker;
 use crate::retry::retry_api_call;
@@ -391,6 +391,7 @@ impl YoutubeClient {
                     let description = snippet.description.unwrap_or_default();
                     let published_at = snippet.published_at.unwrap_or_default();
                     let channel_title = snippet.channel_title.clone().unwrap_or_default();
+                    let channel_id = snippet.channel_id.clone().filter(|s| !s.is_empty());
                     let thumbnail_url = extract_thumbnail_url(snippet.thumbnails);
 
                     videos.push(Video {
@@ -401,6 +402,8 @@ impl YoutubeClient {
                         thumbnail_url,
                         channel_title,
                         playlist_item_id: item.id.clone(),
+                        channel_id,
+                        ..Default::default()
                     });
                 }
             }
@@ -478,6 +481,11 @@ impl YoutubeClient {
                     let description = snippet.description.unwrap_or_default();
                     let published_at = snippet.published_at.unwrap_or_default();
                     let channel_title = snippet.channel_title.clone().unwrap_or_default();
+                    let channel_id = snippet.channel_id.clone().filter(|s| !s.is_empty());
+                    let live_status = snippet
+                        .live_broadcast_content
+                        .as_deref()
+                        .and_then(LiveBroadcastStatus::from_api_str);
                     let thumbnail_url = extract_thumbnail_url(snippet.thumbnails);
 
                     videos.push(Video {
@@ -488,6 +496,10 @@ impl YoutubeClient {
                         thumbnail_url,
                         channel_title,
                         playlist_item_id: None,
+                        channel_id,
+                        duration_seconds: None,
+                        view_count: None,
+                        live_status,
                     });
                 }
             }
@@ -523,6 +535,246 @@ impl YoutubeClient {
             .search_videos_page_with_filter(query, max_results, None, filter)
             .await?;
         Ok(page.items)
+    }
+
+    /// Search for polymorphic entities (videos, channels, and playlists) with pagination.
+    pub async fn search_entities_page_with_filter(
+        &self,
+        query: &str,
+        max_results: u32,
+        page_token: Option<&str>,
+        filter: Option<&SearchFilter>,
+    ) -> Result<Page<SearchResultItem>> {
+        let limit = max_results.min(50);
+        let (_resp, search_res) = retry_api_call(|| async {
+            let mut req = self
+                .hub
+                .search()
+                .list(&vec!["snippet".to_string()])
+                .q(query)
+                .max_results(limit);
+
+            if let Some(f) = filter {
+                if let Some(order) = &f.order {
+                    req = req.order(order.as_api_str());
+                }
+                if let Some(duration) = &f.duration {
+                    req = req.video_duration(duration.as_api_str());
+                }
+                if let Some(published_after) = &f.published_after {
+                    req = req.param("publishedAfter", published_after);
+                }
+                if let Some(content_type) = &f.content_type {
+                    if *content_type == crate::models::SearchType::All {
+                        req = req
+                            .add_type("video")
+                            .add_type("channel")
+                            .add_type("playlist");
+                    } else {
+                        req = req.add_type(content_type.as_api_str());
+                    }
+                } else {
+                    req = req.add_type("video");
+                }
+            } else {
+                req = req.add_type("video");
+            }
+
+            if let Some(token) = page_token {
+                req = req.page_token(token);
+            }
+            if let Some(key) = &self.api_key {
+                req = req.param("key", key);
+            }
+            req.doit().await
+        })
+        .await?;
+
+        if let Some(q) = &self.quota_tracker {
+            q.record_search();
+        }
+
+        let next_page_token = search_res.next_page_token;
+        let mut results = Vec::new();
+        if let Some(items) = search_res.items {
+            for item in items {
+                let Some(snippet) = item.snippet else {
+                    continue;
+                };
+                let Some(res_id) = item.id else {
+                    continue;
+                };
+                let title = snippet.title.unwrap_or_default();
+                let description = snippet.description.unwrap_or_default();
+                let published_at = snippet
+                    .published_at
+                    .map(|d| d.to_string())
+                    .unwrap_or_default();
+                let channel_title = snippet.channel_title.clone().unwrap_or_default();
+                let channel_id = snippet.channel_id.clone().filter(|s| !s.is_empty());
+                let live_status = snippet
+                    .live_broadcast_content
+                    .as_deref()
+                    .and_then(LiveBroadcastStatus::from_api_str);
+                let thumbnail_url = extract_thumbnail_url(snippet.thumbnails);
+
+                if let Some(vid) = res_id.video_id.filter(|s| !s.is_empty()) {
+                    results.push(SearchResultItem::Video(Video {
+                        id: vid,
+                        title,
+                        description,
+                        published_at,
+                        thumbnail_url,
+                        channel_title,
+                        playlist_item_id: None,
+                        channel_id,
+                        duration_seconds: None,
+                        view_count: None,
+                        live_status,
+                    }));
+                } else if let Some(cid) = res_id
+                    .channel_id
+                    .or_else(|| channel_id.clone())
+                    .filter(|s| !s.is_empty())
+                    && res_id.playlist_id.is_none()
+                {
+                    results.push(SearchResultItem::Channel(Subscription {
+                        id: String::new(),
+                        title: if title.is_empty() {
+                            channel_title
+                        } else {
+                            title
+                        },
+                        description,
+                        channel_id: cid,
+                        thumbnail_url,
+                    }));
+                } else if let Some(pid) = res_id.playlist_id.filter(|s| !s.is_empty()) {
+                    results.push(SearchResultItem::Playlist(Playlist {
+                        id: pid,
+                        title,
+                        description,
+                        thumbnail_url,
+                        video_count: 0,
+                    }));
+                }
+            }
+        }
+        Ok(Page::new(results, next_page_token))
+    }
+
+    /// Lightweight batch enrichment for [`Video`] cards (1 quota unit per 50 missing IDs).
+    ///
+    /// Populates `duration_seconds`, `view_count`, `channel_id`, and `live_status` without
+    /// making per-video external RYD requests.
+    pub async fn enrich_videos_batch(&self, videos: &mut [Video]) -> Result<()> {
+        if videos.is_empty() {
+            return Ok(());
+        }
+
+        let mut missing_ids: Vec<String> = Vec::new();
+        for v in videos.iter_mut() {
+            if v.duration_seconds.is_some() && v.view_count.is_some() && v.channel_id.is_some() {
+                continue;
+            }
+            if let Some(cache) = &self.cache {
+                if let Some(cached) = cache.get_video(&v.id) {
+                    if v.duration_seconds.is_none() && cached.duration_seconds > 0 {
+                        v.duration_seconds = Some(cached.duration_seconds);
+                    }
+                    if v.view_count.is_none() {
+                        v.view_count = Some(cached.view_count);
+                    }
+                    if v.channel_id.is_none() && !cached.channel_id.is_empty() {
+                        v.channel_id = Some(cached.channel_id);
+                    }
+                    continue;
+                }
+            }
+            if !v.id.is_empty() && !missing_ids.contains(&v.id) {
+                missing_ids.push(v.id.clone());
+            }
+        }
+
+        if missing_ids.is_empty() {
+            return Ok(());
+        }
+
+        type EnrichedVideoMeta = (
+            Option<u64>,
+            Option<u64>,
+            Option<String>,
+            Option<LiveBroadcastStatus>,
+        );
+        let mut meta_map: std::collections::HashMap<String, EnrichedVideoMeta> =
+            std::collections::HashMap::new();
+
+        for chunk in missing_ids.chunks(50) {
+            let chunk_vec: Vec<String> = chunk.to_vec();
+            let (_resp, video_res) = retry_api_call(|| async {
+                let mut req = self.hub.videos().list(&vec![
+                    "snippet".to_string(),
+                    "statistics".to_string(),
+                    "contentDetails".to_string(),
+                ]);
+                for id in &chunk_vec {
+                    req = req.add_id(id);
+                }
+                if let Some(key) = &self.api_key {
+                    req = req.param("key", key);
+                }
+                req.doit().await
+            })
+            .await?;
+
+            if let Some(q) = &self.quota_tracker {
+                q.record_read();
+            }
+
+            if let Some(items) = video_res.items {
+                for item in items {
+                    let Some(id) = item.id.filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let dur = item
+                        .content_details
+                        .and_then(|cd| cd.duration)
+                        .map(|iso| VideoDetails::parse_iso8601_duration(&iso))
+                        .filter(|&d| d > 0);
+                    let views = item.statistics.and_then(|st| st.view_count);
+                    let (cid, live) = if let Some(snip) = item.snippet {
+                        let c = snip.channel_id.filter(|s| !s.is_empty());
+                        let l = snip
+                            .live_broadcast_content
+                            .as_deref()
+                            .and_then(LiveBroadcastStatus::from_api_str);
+                        (c, l)
+                    } else {
+                        (None, None)
+                    };
+                    meta_map.insert(id, (dur, views, cid, live));
+                }
+            }
+        }
+
+        for v in videos.iter_mut() {
+            if let Some((dur, views, cid, live)) = meta_map.get(&v.id) {
+                if v.duration_seconds.is_none() {
+                    v.duration_seconds = *dur;
+                }
+                if v.view_count.is_none() {
+                    v.view_count = *views;
+                }
+                if v.channel_id.is_none() {
+                    v.channel_id = cid.clone();
+                }
+                if v.live_status.is_none() {
+                    v.live_status = *live;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Fetch comprehensive video details including engagement metrics, duration, and tags.
@@ -845,6 +1097,65 @@ impl YoutubeClient {
         Ok(page.items)
     }
 
+    /// List public playlists belonging to a specific channel (`playlists.list(channelId=...)`).
+    pub async fn list_channel_playlists_page(
+        &self,
+        channel_id: &str,
+        max_results: u32,
+        page_token: Option<&str>,
+    ) -> Result<Page<Playlist>> {
+        let limit = max_results.min(50);
+        let (_resp, playlist_res) = retry_api_call(|| async {
+            let mut req = self
+                .hub
+                .playlists()
+                .list(&vec!["snippet".to_string(), "contentDetails".to_string()])
+                .channel_id(channel_id)
+                .max_results(limit);
+            if let Some(token) = page_token {
+                req = req.page_token(token);
+            }
+            if let Some(key) = &self.api_key {
+                req = req.param("key", key);
+            }
+            req.doit().await
+        })
+        .await?;
+
+        if let Some(q) = &self.quota_tracker {
+            q.record_read();
+        }
+
+        let next_page_token = playlist_res.next_page_token;
+        let mut playlists = Vec::new();
+        if let Some(items) = playlist_res.items {
+            for item in items {
+                let id = item.id.unwrap_or_default();
+                if id.is_empty() {
+                    continue;
+                }
+                if let Some(snippet) = item.snippet {
+                    let title = snippet.title.unwrap_or_default();
+                    let description = snippet.description.unwrap_or_default();
+                    let thumbnail_url = extract_thumbnail_url(snippet.thumbnails);
+                    let video_count = item
+                        .content_details
+                        .and_then(|cd| cd.item_count)
+                        .unwrap_or(0);
+
+                    playlists.push(Playlist {
+                        id,
+                        title,
+                        description,
+                        thumbnail_url,
+                        video_count,
+                    });
+                }
+            }
+        }
+        Ok(Page::new(playlists, next_page_token))
+    }
+
     /// List the videos inside a specific playlist with pagination.
     pub async fn list_playlist_videos_page(
         &self,
@@ -892,6 +1203,11 @@ impl YoutubeClient {
                         .clone()
                         .or_else(|| snippet.channel_title.clone())
                         .unwrap_or_default();
+                    let channel_id = snippet
+                        .video_owner_channel_id
+                        .clone()
+                        .or_else(|| snippet.channel_id.clone())
+                        .filter(|s| !s.is_empty());
                     let thumbnail_url = extract_thumbnail_url(snippet.thumbnails);
 
                     videos.push(Video {
@@ -902,6 +1218,8 @@ impl YoutubeClient {
                         thumbnail_url,
                         channel_title,
                         playlist_item_id: item.id,
+                        channel_id,
+                        ..Default::default()
                     });
                 }
             }
@@ -1222,6 +1540,54 @@ impl YoutubeClient {
     pub async fn fetch_comments(&self, video_id: &str) -> Result<Vec<Comment>> {
         let page = self.fetch_comments_page(video_id, 20, None).await?;
         Ok(page.items)
+    }
+
+    /// Fetch replies for a specific top-level comment thread (`comments.list(parentId=...)`).
+    pub async fn fetch_comment_replies(
+        &self,
+        parent_id: &str,
+        max_results: u32,
+    ) -> Result<Vec<Comment>> {
+        let limit = max_results.clamp(1, 100);
+        let (_resp, res) = retry_api_call(|| async {
+            let mut req = self
+                .hub
+                .comments()
+                .list(&vec!["snippet".to_string()])
+                .parent_id(parent_id)
+                .max_results(limit)
+                .clear_scopes()
+                .add_scope(google_youtube3::api::Scope::Readonly);
+            if let Some(key) = &self.api_key {
+                req = req.param("key", key);
+            }
+            req.doit().await
+        })
+        .await?;
+
+        if let Some(q) = &self.quota_tracker {
+            q.record_read();
+        }
+
+        let mut replies = Vec::new();
+        if let Some(items) = res.items {
+            for rc in items {
+                let rid = rc.id.unwrap_or_default();
+                if let Some(rs) = rc.snippet {
+                    replies.push(Comment {
+                        id: rid,
+                        author_name: rs.author_display_name.unwrap_or_default(),
+                        author_thumbnail: rs.author_profile_image_url.unwrap_or_default(),
+                        text_display: rs.text_display.unwrap_or_default(),
+                        published_at: rs.published_at.map(|d| d.to_string()).unwrap_or_default(),
+                        like_count: rs.like_count.unwrap_or(0),
+                        reply_count: 0,
+                        replies: Vec::new(),
+                    });
+                }
+            }
+        }
+        Ok(replies)
     }
 
     /// Post a new top-level comment on a video.

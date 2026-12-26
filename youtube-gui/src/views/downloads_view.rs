@@ -13,12 +13,14 @@ pub fn render_downloads_view(
 ) -> Option<PendingAction> {
     let mut action = None;
 
-    let (downloads, download_metadata, downloads_dir) = {
+    let (downloads, download_metadata, downloads_dir, resumable_jobs, auto_sync_rules) = {
         let s = lock_state(state);
         (
             s.downloads.clone(),
             s.download_metadata.clone(),
             s.downloads_dir.clone(),
+            s.pro.persistent_downloads.resumable_entries(),
+            s.pro.auto_sync_store.rules.clone(),
         )
     };
 
@@ -94,6 +96,20 @@ pub fn render_downloads_view(
         if !finished.is_empty() && ui.button("🧹 Clear Completed").clicked() {
             action = Some(PendingAction::ClearCompletedDownloads);
         }
+        if !resumable_jobs.is_empty()
+            && ui
+                .button(
+                    egui::RichText::new(format!("▶ Resume Interrupted ({})", resumable_jobs.len()))
+                        .strong()
+                        .color(egui::Color32::from_rgb(130, 235, 160)),
+                )
+                .on_hover_text(
+                    "Resume paused or crash-interrupted downloads from download_queue.json",
+                )
+                .clicked()
+        {
+            action = Some(PendingAction::ResumeAllPausedDownloads);
+        }
     });
 
     ui.add_space(8.0);
@@ -140,10 +156,95 @@ pub fn render_downloads_view(
     });
 
     ui.add_space(8.0);
+    // Smart Subscription Auto-Download Rules ("Smart Mode" / DVR)
+    ui.collapsing(
+        format!(
+            "🤖 Smart Subscription Auto-Download Rules ({} configured)",
+            auto_sync_rules.len()
+        ),
+        |ui| {
+            if auto_sync_rules.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Open any Channel page and click '🤖 Auto-Sync' to automatically download new episodes (skipping Shorts & enforcing retention).",
+                    )
+                    .small()
+                    .color(egui::Color32::GRAY),
+                );
+            } else {
+                if ui.button("▶ Run All Enabled Rules Now").clicked() {
+                    action = Some(PendingAction::RunDueAutoSyncRules);
+                }
+                ui.add_space(4.0);
+                for r in &auto_sync_rules {
+                    ui.horizontal(|ui| {
+                        let status = if r.enabled { "🟢 ON" } else { "⚪ OFF" };
+                        if ui.small_button(status).clicked() {
+                            action = Some(PendingAction::ToggleAutoSyncRule {
+                                rule_id: r.id.clone(),
+                            });
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} ({}, every {}m, keep latest {})",
+                                r.channel_title,
+                                if r.is_audio { "MP3" } else { "MP4" },
+                                r.interval_mins,
+                                r.keep_latest_n.unwrap_or(10)
+                            ))
+                            .strong(),
+                        );
+                        if ui.small_button("🗑").clicked() {
+                            action = Some(PendingAction::RemoveAutoSyncRule {
+                                rule_id: r.id.clone(),
+                            });
+                        }
+                    });
+                }
+            }
+        },
+    );
+
+    if !resumable_jobs.is_empty() {
+        ui.add_space(6.0);
+        ui.group(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "⏸ Paused / Resumable Queue ({})",
+                    resumable_jobs.len()
+                ))
+                .strong()
+                .color(egui::Color32::from_rgb(255, 210, 120)),
+            );
+            for job in &resumable_jobs {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} {}",
+                        if job.is_audio { "🎵" } else { "🎬" },
+                        job.title
+                    ));
+                    if let Some(ref cf) = job.custom_format {
+                        ui.label(
+                            egui::RichText::new(format!("[fmt: {cf}]"))
+                                .small()
+                                .color(egui::Color32::GRAY),
+                        );
+                    }
+                    if ui.small_button("▶ Resume").clicked() {
+                        action = Some(PendingAction::ResumePausedDownload {
+                            video_id: job.video_id.clone(),
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
 
-    if active.is_empty() && failed.is_empty() && finished.is_empty() {
+    if active.is_empty() && failed.is_empty() && finished.is_empty() && resumable_jobs.is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(60.0);
             ui.label(

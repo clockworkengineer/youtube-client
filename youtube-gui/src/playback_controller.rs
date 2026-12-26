@@ -106,6 +106,7 @@ impl HybridPlaybackController {
             }
             s.player_state.active_backend = ActiveBackend::None;
             s.player_state.is_external_mpv = false;
+            s.player_state.mpv_audio_only = false;
             s.player_state.playing = false;
             s.player_state.buffering = false;
             (
@@ -176,6 +177,7 @@ impl PlaybackController for HybridPlaybackController {
             }
             s.player_state.active_backend = ActiveBackend::None;
             s.player_state.is_external_mpv = false;
+            s.player_state.mpv_audio_only = false;
             s.player_state.playing = false;
             s.player_state.buffering = false;
             s.player_state.current_title.clear();

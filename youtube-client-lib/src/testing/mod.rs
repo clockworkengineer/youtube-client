@@ -176,6 +176,7 @@ impl PlaylistMutator for MockYoutubeClient {
             thumbnail_url: String::new(),
             channel_title: "Mock Channel".to_string(),
             playlist_item_id: Some(item_id),
+            ..Default::default()
         });
         Ok(())
     }

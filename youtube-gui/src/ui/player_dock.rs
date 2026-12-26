@@ -12,6 +12,7 @@ use crate::types::{ActiveBackend, PendingAction};
 /// Narrow read-only snapshot needed to render the bottom playback dock (ISP).
 pub struct PlayerDockParams<'a> {
     pub active_backend: ActiveBackend,
+    pub mpv_audio_only: bool,
     pub title: &'a str,
     pub video_id: Option<&'a str>,
     pub playing: bool,
@@ -26,6 +27,10 @@ pub struct PlayerDockParams<'a> {
     pub sleep_remaining_secs: Option<u64>,
     pub ab_loop: Option<(f32, f32)>,
     pub sponsor_segments: &'a [youtube_client_lib::SkipSegment],
+    pub audio_loudnorm: bool,
+    pub audio_silence_trim: bool,
+    pub stream_max_height: Option<u32>,
+    pub mpv_tracks: &'a [youtube_client_lib::MpvTrack],
 }
 
 /// Render the bottom playback transport dock using an injected [`PlaybackController`].
@@ -56,6 +61,16 @@ pub fn render_player_dock(
                 }
                 ActiveBackend::InternalAudio => {
                     ui.label(egui::RichText::new("🎵 Audio:").strong());
+                }
+                ActiveBackend::ExternalMpv if params.mpv_audio_only => {
+                    if params.dur <= 0.0 && params.pos <= 0.0 {
+                        ui.spinner();
+                    }
+                    ui.label(
+                        egui::RichText::new("🎵 Instant Audio:")
+                            .strong()
+                            .color(egui::Color32::from_rgb(120, 235, 165)),
+                    );
                 }
                 ActiveBackend::ExternalMpv => {
                     if params.dur <= 0.0 && params.pos <= 0.0 {
@@ -154,6 +169,9 @@ pub fn render_player_dock(
                         ("⏹ Cancel Audio", "Cancel audio buffering")
                     }
                     ActiveBackend::InternalAudio => ("⏹ Stop Audio", "Stop in-app audio playback"),
+                    ActiveBackend::ExternalMpv if params.mpv_audio_only => {
+                        ("⏹ Stop Audio", "Stop instant audio stream")
+                    }
                     ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer => {
                         ("⏹ Stop Video", "Stop video playback and close media player")
                     }
@@ -208,7 +226,7 @@ pub fn render_player_dock(
                 action = Some(PendingAction::CycleRepeatMode);
             }
 
-            if !params.title.is_empty() && params.active_backend == ActiveBackend::InternalAudio {
+            if !params.title.is_empty() && !is_ext_non_ipc {
                 let ab_label = match params.ab_loop {
                     None => "🔁 A–B".to_string(),
                     Some((a, b)) if b <= a => format!(
@@ -230,6 +248,131 @@ pub fn render_player_dock(
                 {
                     action = Some(PendingAction::ToggleAbLoop);
                 }
+            }
+
+            // Real-time Audio DSP Menu (Loudness Normalization + Smart Silence Trimming)
+            let dsp_active = params.audio_loudnorm || params.audio_silence_trim;
+            let dsp_label = if dsp_active {
+                "🎚 DSP ●"
+            } else {
+                "🎚 DSP"
+            };
+            ui.menu_button(dsp_label, |ui| {
+                ui.label(
+                    egui::RichText::new("Real-Time Audio DSP (MPV)")
+                        .strong()
+                        .small(),
+                );
+                let mut ln = params.audio_loudnorm;
+                if ui
+                    .checkbox(&mut ln, "🔊 Loudness Normalize (dynaudnorm)")
+                    .on_hover_text("Automatically level quiet speech & loud music")
+                    .clicked()
+                {
+                    action = Some(PendingAction::ToggleAudioLoudnorm);
+                }
+                let mut st = params.audio_silence_trim;
+                if ui
+                    .checkbox(&mut st, "✂ Smart Silence Trim (Smart Speed)")
+                    .on_hover_text("Automatically skip dead air & pauses in podcasts/lectures")
+                    .clicked()
+                {
+                    action = Some(PendingAction::ToggleAudioSilenceTrim);
+                }
+            });
+
+            // MPV Track, Dub Language, Subtitle & Quality Cap Selector
+            if is_mpv {
+                let cap_label = match params.stream_max_height {
+                    Some(h) => format!("⚙ {h}p"),
+                    None => "⚙ Tracks".to_string(),
+                };
+                ui.menu_button(cap_label, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Stream Quality & Tracks")
+                                .strong()
+                                .small(),
+                        );
+                        if ui.small_button("🔄 Detect Tracks").clicked() {
+                            action = Some(PendingAction::RefreshMpvTracks);
+                        }
+                    });
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("Max Stream Resolution:")
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
+                    for (label, h_opt) in [
+                        ("Auto (Best Available)", None),
+                        ("2160p (4K UHD)", Some(2160)),
+                        ("1440p (QHD)", Some(1440)),
+                        ("1080p (Full HD)", Some(1080)),
+                        ("720p (HD)", Some(720)),
+                        ("480p (Data Saver)", Some(480)),
+                    ] {
+                        if ui
+                            .selectable_label(params.stream_max_height == h_opt, label)
+                            .clicked()
+                        {
+                            action = Some(PendingAction::SetStreamMaxHeight { max_height: h_opt });
+                            ui.close_menu();
+                        }
+                    }
+
+                    let audio_tracks: Vec<&youtube_client_lib::MpvTrack> = params
+                        .mpv_tracks
+                        .iter()
+                        .filter(|t| t.track_type == "audio")
+                        .collect();
+                    if !audio_tracks.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Audio / Dub Track:")
+                                .small()
+                                .color(egui::Color32::GRAY),
+                        );
+                        for tr in audio_tracks {
+                            if ui
+                                .selectable_label(tr.selected, tr.display_label())
+                                .clicked()
+                            {
+                                action =
+                                    Some(PendingAction::SelectMpvAudioTrack { track_id: tr.id });
+                                ui.close_menu();
+                            }
+                        }
+                    }
+
+                    let sub_tracks: Vec<&youtube_client_lib::MpvTrack> = params
+                        .mpv_tracks
+                        .iter()
+                        .filter(|t| t.track_type == "sub")
+                        .collect();
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new("Closed Captions / Subtitles:")
+                            .small()
+                            .color(egui::Color32::GRAY),
+                    );
+                    let any_sub = sub_tracks.iter().any(|t| t.selected);
+                    if ui.selectable_label(!any_sub, "Off").clicked() {
+                        action = Some(PendingAction::SelectMpvSubtitleTrack { track_id: None });
+                        ui.close_menu();
+                    }
+                    for tr in sub_tracks {
+                        if ui
+                            .selectable_label(tr.selected, tr.display_label())
+                            .clicked()
+                        {
+                            action = Some(PendingAction::SelectMpvSubtitleTrack {
+                                track_id: Some(tr.id),
+                            });
+                            ui.close_menu();
+                        }
+                    }
+                });
             }
 
             if ui

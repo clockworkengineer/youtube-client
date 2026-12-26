@@ -18,7 +18,9 @@ enum AtomTag {
     Entry,
     Author,
     MediaThumbnail,
+    MediaStatistics,
     YtVideoId,
+    YtChannelId,
     Id,
     Title,
     MediaTitle,
@@ -36,6 +38,7 @@ fn classify_tag(name: &[u8]) -> AtomTag {
         b"entry" => AtomTag::Entry,
         b"author" => AtomTag::Author,
         b"yt:videoId" | b"videoId" => AtomTag::YtVideoId,
+        b"yt:channelId" | b"channelId" => AtomTag::YtChannelId,
         b"id" => AtomTag::Id,
         b"title" => AtomTag::Title,
         b"media:title" => AtomTag::MediaTitle,
@@ -43,6 +46,9 @@ fn classify_tag(name: &[u8]) -> AtomTag {
         b"description" => AtomTag::Description,
         b"published" => AtomTag::Published,
         b"name" => AtomTag::Name,
+        _ if name == b"media:statistics" || name.ends_with(b":statistics") => {
+            AtomTag::MediaStatistics
+        }
         _ if name == b"media:thumbnail"
             || name == b"thumbnail"
             || name.ends_with(b":thumbnail") =>
@@ -70,7 +76,9 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
     let mut current_description = String::new();
     let mut current_published = String::new();
     let mut current_channel_title = String::new();
+    let mut current_channel_id = String::new();
     let mut current_thumbnail_url = String::new();
+    let mut current_views: Option<u64> = None;
 
     loop {
         match reader.read_event() {
@@ -86,7 +94,9 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
                         current_description.clear();
                         current_published.clear();
                         current_channel_title.clear();
+                        current_channel_id.clear();
                         current_thumbnail_url.clear();
+                        current_views = None;
                     }
                     AtomTag::Author if in_entry => {
                         in_author = true;
@@ -114,6 +124,14 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
                             }
                         }
                     }
+                } else if in_entry && tag == AtomTag::MediaStatistics {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"views" {
+                            if let Ok(val) = attr.decode_and_unescape_value(reader.decoder()) {
+                                current_views = val.trim().parse::<u64>().ok();
+                            }
+                        }
+                    }
                 }
             }
             Ok(Event::Text(e)) => {
@@ -122,6 +140,10 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
                         match tag {
                             AtomTag::YtVideoId => {
                                 current_yt_id =
+                                    e.unescape().map_err(|err| err.to_string())?.to_string();
+                            }
+                            AtomTag::YtChannelId => {
+                                current_channel_id =
                                     e.unescape().map_err(|err| err.to_string())?.to_string();
                             }
                             AtomTag::Id => {
@@ -159,6 +181,7 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
                         let text = String::from_utf8_lossy(&e.into_inner()).to_string();
                         match tag {
                             AtomTag::YtVideoId => current_yt_id = text,
+                            AtomTag::YtChannelId => current_channel_id = text,
                             AtomTag::Id => current_id = text,
                             AtomTag::Title => current_title = text,
                             AtomTag::MediaTitle => current_media_title = text,
@@ -204,6 +227,11 @@ pub fn parse_youtube_rss_xml(xml: &str) -> std::result::Result<Vec<Video>, Strin
                             channel_title: current_channel_title.clone(),
                             thumbnail_url,
                             playlist_item_id: None,
+                            channel_id: (!current_channel_id.is_empty())
+                                .then(|| std::mem::take(&mut current_channel_id)),
+                            duration_seconds: None,
+                            view_count: current_views.take(),
+                            live_status: None,
                         });
                     }
                 } else if tag == AtomTag::Author {

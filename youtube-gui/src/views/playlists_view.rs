@@ -111,6 +111,64 @@ pub fn render_playlists_view(
     ui.separator();
     ui.add_space(10.0);
 
+    // Hybrid Smart & Local Playlists Section (available simultaneously in both Cloud OAuth & Local Modes!)
+    {
+        let (active_profile, is_local_only) = {
+            let s = crate::types::lock_state(state);
+            let local = s.cached_backend.as_ref().is_some_and(|b| b.is_local());
+            (s.active_profile.clone(), local)
+        };
+        let store = youtube_client_lib::LocalProfileStore::load_profile(&active_profile);
+        let smart_rules = store.list_smart_playlists();
+        let local_pls = if is_local_only {
+            Vec::new()
+        } else {
+            store.list_playlists()
+        };
+
+        ui.collapsing(
+            format!(
+                "⚡ Smart & Local Vault Playlists ({} smart • {} local)",
+                smart_rules.len(),
+                local_pls.len()
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for sr in &smart_rules {
+                        if ui
+                            .button(
+                                egui::RichText::new(&sr.title)
+                                    .color(egui::Color32::from_rgb(135, 215, 255)),
+                            )
+                            .on_hover_text("Auto-populated dynamic Smart Playlist (0 API quota)")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::OpenLocalOrSmartPlaylist {
+                                id: sr.id.clone(),
+                                title: sr.title.clone(),
+                                is_smart: true,
+                            });
+                        }
+                    }
+                    for lpl in &local_pls {
+                        if ui
+                            .button(format!("🔒 {} ({})", lpl.title, lpl.video_count))
+                            .on_hover_text("Zero-quota Local Vault Playlist")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::OpenLocalOrSmartPlaylist {
+                                id: lpl.id.clone(),
+                                title: lpl.title.clone(),
+                                is_smart: false,
+                            });
+                        }
+                    }
+                });
+            },
+        );
+        ui.add_space(8.0);
+    }
+
     match playlists {
         None => {
             ui.vertical_centered(|ui| {
@@ -393,6 +451,21 @@ pub fn render_playlists_view(
                                                             },
                                                         );
                                                     }
+                                                    if !list.id.starts_with("local_")
+                                                        && ui
+                                                            .button("📥 Backup Local")
+                                                            .on_hover_text(
+                                                                "Clone a snapshot of this YouTube playlist into your zero-quota Local Playlists",
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        action = Some(
+                                                            PendingAction::ClonePlaylistToLocal {
+                                                                playlist_id: list.id.clone(),
+                                                                title: list.title.clone(),
+                                                            },
+                                                        );
+                                                    }
                                                 }
                                             },
                                         );
@@ -408,6 +481,31 @@ pub fn render_playlists_view(
 
                                 ui.add_space(8.0);
                             });
+                        }
+
+                        let (next_tok, loading_more) = {
+                            let s = crate::types::lock_state(state);
+                            (
+                                s.pro.playlists_next_page.clone(),
+                                s.pro.loading_more_playlists,
+                            )
+                        };
+                        if let Some(tok) = next_tok {
+                            ui.add_space(6.0);
+                            ui.vertical_centered(|ui| {
+                                if loading_more {
+                                    ui.spinner();
+                                    ui.label("Loading more playlists...");
+                                } else if ui
+                                    .button(egui::RichText::new("⬇ Load More Playlists").strong())
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::LoadMorePlaylists {
+                                        page_token: tok,
+                                    });
+                                }
+                            });
+                            ui.add_space(10.0);
                         }
                     });
             }
@@ -482,6 +580,7 @@ mod tests {
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            pro: crate::types::ProClientState::default(),
         }))
     }
 

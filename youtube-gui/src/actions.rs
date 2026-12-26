@@ -191,7 +191,7 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
             // Primary: Concurrent zero-quota RSS aggregation across ALL subscribed channels
             let channel_ids: Vec<String> = subs.iter().map(|s| s.channel_id.clone()).collect();
             let http = youtube_client_lib::utils::default_http_client();
-            let rss_videos = youtube_client_lib::fetch_subscription_feed_rss(
+            let mut rss_videos = youtube_client_lib::fetch_subscription_feed_rss(
                 &http,
                 &channel_ids,
                 youtube_client_lib::DEFAULT_FEED_CONCURRENCY,
@@ -201,6 +201,10 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
             .await;
 
             if !rss_videos.is_empty() || client.is_local() {
+                let _ = client.enrich_videos_batch(&mut rss_videos).await;
+                if filter_rules.hide_shorts {
+                    rss_videos.retain(|v| !v.is_short());
+                }
                 return Ok(rss_videos);
             }
 
@@ -220,7 +224,11 @@ pub fn spawn_fetch_new_videos(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
                     all_videos.extend(vids);
                 }
             }
+            let _ = client_arc.enrich_videos_batch(&mut all_videos).await;
             all_videos.retain(|v| !filter_rules.should_hide(v));
+            if filter_rules.hide_shorts {
+                all_videos.retain(|v| !v.is_short());
+            }
             all_videos.sort_by(|a, b| b.published_at.cmp(&a.published_at));
             Ok(all_videos)
         },
@@ -368,6 +376,18 @@ pub fn spawn_download(
     resolution: Option<youtube_client_lib::download::VideoResolution>,
     audio_bitrate: Option<youtube_client_lib::download::AudioBitrate>,
 ) {
+    spawn_download_with_custom_format(state, ctx, video, is_audio, resolution, audio_bitrate, None);
+}
+
+pub fn spawn_download_with_custom_format(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    video: Video,
+    is_audio: bool,
+    resolution: Option<youtube_client_lib::download::VideoResolution>,
+    audio_bitrate: Option<youtube_client_lib::download::AudioBitrate>,
+    custom_format: Option<String>,
+) {
     let video_id = video.id.clone();
     let video_title = video.title.clone();
     let cancel_token = tokio_util::sync::CancellationToken::new();
@@ -422,6 +442,21 @@ pub fn spawn_download(
                         progress: "Starting...".to_string(),
                     },
                 );
+                s.pro.persistent_downloads.upsert(
+                    &video.id,
+                    &video.title,
+                    &video.channel_title,
+                    is_audio,
+                    custom_format.clone(),
+                    None,
+                    youtube_client_lib::QueuedDownloadState::Downloading,
+                );
+                if !s.pro.persistent_downloads_path.as_os_str().is_empty() {
+                    let _ = s
+                        .pro
+                        .persistent_downloads
+                        .save_to_file(&s.pro.persistent_downloads_path);
+                }
                 (s.downloads_dir.clone(), s.log_file.clone())
             };
             ctx_clone.request_repaint();
@@ -444,7 +479,9 @@ pub fn spawn_download(
                 .await
                 .map_err(|e| e.to_string())?;
 
-            let format = if is_audio {
+            let format = if let Some(ref cf) = custom_format {
+                youtube_client_lib::download::DownloadFormat::Custom(cf.clone())
+            } else if is_audio {
                 youtube_client_lib::download::DownloadFormat::Mp3
             } else {
                 youtube_client_lib::download::DownloadFormat::Mp4
@@ -513,22 +550,37 @@ pub fn spawn_download(
         s.download_cancel_tokens.remove(&video_id);
         let completed = match res {
             Ok(path) => {
+                s.pro
+                    .persistent_downloads
+                    .mark_finished(&video_id, path.clone());
                 s.downloads.insert(video_id, DownloadStatus::Finished(path));
                 s.set_toast(format!("Download complete: {video_title}"), false);
+                crate::os_integration::notify_desktop("Download Complete", &video_title);
                 true
             }
             Err(_) if cancel_token.is_cancelled() => {
+                s.pro.persistent_downloads.mark_paused(&video_id);
                 s.downloads.remove(&video_id);
-                s.set_toast(format!("Download cancelled: {video_title}"), false);
+                s.set_toast(
+                    format!("Download paused (resumable in Downloads): {video_title}"),
+                    false,
+                );
                 false
             }
             Err(e) => {
+                s.pro.persistent_downloads.mark_failed(&video_id, e.clone());
                 s.downloads
                     .insert(video_id, DownloadStatus::Failed(e.clone()));
                 s.set_toast(format!("Download failed: {e}"), true);
                 false
             }
         };
+        if !s.pro.persistent_downloads_path.as_os_str().is_empty() {
+            let _ = s
+                .pro
+                .persistent_downloads
+                .save_to_file(&s.pro.persistent_downloads_path);
+        }
         drop(s);
         if completed {
             spawn_refresh_library(state_clone, ctx_clone.clone());
@@ -543,6 +595,15 @@ pub fn fetch_videos(
     channel_id: String,
     _channel_title: String,
 ) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.channel_videos_next_page = None;
+        s.pro.loading_more_channel_videos = false;
+        if s.pro.channel_playlists_for_id.as_deref() != Some(channel_id.as_str()) {
+            s.pro.channel_playlists = None;
+            s.pro.channel_playlists_for_id = None;
+        }
+    }
     let channel_id_clone = channel_id.clone();
     spawn_client_action(
         state,
@@ -554,15 +615,19 @@ pub fn fetch_videos(
                 .await
                 .map_err(|e| format!("Failed to fetch channel stats: {e}"));
 
-            let videos_res = match client.list_videos(&channel_id, 20).await {
-                Ok(vids) => Ok(vids),
+            let videos_page_res = match client.list_videos_page(&channel_id, 25, None).await {
+                Ok(mut page) => {
+                    let _ = client.enrich_videos_batch(&mut page.items).await;
+                    Ok(page)
+                }
                 Err(err) => {
                     let http = youtube_client_lib::utils::default_http_client();
-                    if let Ok(rss_vids) =
+                    if let Ok(mut rss_vids) =
                         youtube_client_lib::fetch_channel_videos_via_rss(&http, &channel_id).await
                     {
                         if !rss_vids.is_empty() {
-                            Ok(rss_vids)
+                            let _ = client.enrich_videos_batch(&mut rss_vids).await;
+                            Ok(Page::new(rss_vids, None))
                         } else {
                             Err(format!("Failed to fetch videos: {err}"))
                         }
@@ -571,9 +636,12 @@ pub fn fetch_videos(
                     }
                 }
             };
-            Ok((details_res, videos_res))
+            Ok((details_res, videos_page_res))
         },
-        move |res: Result<(Result<ChannelDetails, String>, Result<Vec<Video>, String>), String>,
+        move |res: Result<
+            (Result<ChannelDetails, String>, Result<Page<Video>, String>),
+            String,
+        >,
               s,
               ctx| {
             if let View::ChannelVideos {
@@ -584,10 +652,17 @@ pub fn fetch_videos(
             } = &s.current_view
             {
                 if current_id == &channel_id_clone {
-                    let (channel_details, videos) = match res {
-                        Ok((d, v)) => (Some(d.map(Arc::new)), Some(v.map(Arc::new))),
-                        Err(e) => (Some(Err(e.clone())), Some(Err(e))),
+                    let (channel_details, videos, next_tok) = match res {
+                        Ok((d, Ok(page))) => (
+                            Some(d.map(Arc::new)),
+                            Some(Ok(Arc::new(page.items))),
+                            page.next_page_token,
+                        ),
+                        Ok((d, Err(ve))) => (Some(d.map(Arc::new)), Some(Err(ve)), None),
+                        Err(e) => (Some(Err(e.clone())), Some(Err(e)), None),
                     };
+                    s.pro.channel_videos_next_page = next_tok;
+                    s.pro.loading_more_channel_videos = false;
                     s.current_view = View::ChannelVideos {
                         channel_id: channel_id_clone,
                         channel_title: current_title.clone(),
@@ -602,22 +677,134 @@ pub fn fetch_videos(
     );
 }
 
+pub fn spawn_load_more_channel_videos(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    channel_id: String,
+    page_token: String,
+) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.loading_more_channel_videos = true;
+    }
+    ctx.request_repaint();
+    let cid_clone = channel_id.clone();
+    spawn_client_action(
+        state,
+        ctx,
+        "fetch_more_channel_videos",
+        move |client| async move {
+            let mut page = client
+                .list_videos_page(&channel_id, 25, Some(&page_token))
+                .await
+                .map_err(|e| format!("Failed to load more channel videos: {e}"))?;
+            let _ = client.enrich_videos_batch(&mut page.items).await;
+            Ok(page)
+        },
+        move |res, s, ctx| {
+            s.pro.loading_more_channel_videos = false;
+            if let View::ChannelVideos {
+                channel_id: current_id,
+                videos: Some(Ok(list)),
+                ..
+            } = &mut s.current_view
+            {
+                if current_id == &cid_clone {
+                    match res {
+                        Ok(page) => {
+                            let vec_mut = Arc::make_mut(list);
+                            for item in page.items {
+                                if !vec_mut.iter().any(|v| v.id == item.id) {
+                                    vec_mut.push(item);
+                                }
+                            }
+                            s.pro.channel_videos_next_page = page.next_page_token;
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
+                }
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
+pub fn spawn_fetch_channel_playlists(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    channel_id: String,
+) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.channel_playlists_for_id = Some(channel_id.clone());
+        s.pro.channel_playlists = None;
+    }
+    ctx.request_repaint();
+    let cid_clone = channel_id.clone();
+    spawn_client_action(
+        state,
+        ctx,
+        "fetch_channel_playlists",
+        move |client| async move {
+            let page = client
+                .list_channel_playlists_page(&channel_id, 50, None)
+                .await
+                .map_err(|e| format!("Failed to load channel playlists: {e}"))?;
+            Ok(page.items)
+        },
+        move |res, s, ctx| {
+            if s.pro.channel_playlists_for_id.as_deref() == Some(cid_clone.as_str()) {
+                s.pro.channel_playlists = Some(res.map(Arc::new));
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
 pub fn fetch_search_results(
     ctx: egui::Context,
     state: Arc<Mutex<AppState>>,
     query: String,
     filter: Option<youtube_client_lib::SearchFilter>,
 ) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.search_entities.clear();
+        s.pro.search_next_page = None;
+        s.pro.loading_more_search = false;
+        s.pro.search_suggestions.clear();
+    }
     let query_clone = query.clone();
     spawn_client_action(
         state,
         ctx,
         "search_videos",
         move |client| async move {
-            client
-                .search_videos_with_filter(&query, 20, filter.as_ref())
+            let mut page = client
+                .search_entities_page_with_filter(&query, 25, None, filter.as_ref())
                 .await
-                .map_err(|e| format!("Failed to search videos: {e}"))
+                .map_err(|e| format!("Failed to search YouTube: {e}"))?;
+            let mut video_batch: Vec<Video> = page
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    youtube_client_lib::SearchResultItem::Video(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !video_batch.is_empty() {
+                let _ = client.enrich_videos_batch(&mut video_batch).await;
+                let enriched_map: std::collections::HashMap<String, Video> =
+                    video_batch.into_iter().map(|v| (v.id.clone(), v)).collect();
+                for it in &mut page.items {
+                    if let youtube_client_lib::SearchResultItem::Video(v) = it {
+                        if let Some(enr) = enriched_map.get(&v.id) {
+                            *v = enr.clone();
+                        }
+                    }
+                }
+            }
+            Ok(page)
         },
         move |res, s, ctx| {
             if let View::SearchResults {
@@ -626,10 +813,36 @@ pub fn fetch_search_results(
             } = &s.current_view
             {
                 if current_q == &query_clone {
-                    s.current_view = View::SearchResults {
-                        query: query_clone,
-                        videos: Some(res.map(Arc::new)),
-                    };
+                    match res {
+                        Ok(page) => {
+                            let vids: Vec<Video> = page
+                                .items
+                                .iter()
+                                .filter_map(|it| match it {
+                                    youtube_client_lib::SearchResultItem::Video(v) => {
+                                        Some(v.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            s.pro.search_entities = page.items;
+                            s.pro.search_next_page = page.next_page_token;
+                            s.pro.loading_more_search = false;
+                            s.current_view = View::SearchResults {
+                                query: query_clone,
+                                videos: Some(Ok(Arc::new(vids))),
+                            };
+                        }
+                        Err(e) => {
+                            s.pro.search_entities.clear();
+                            s.pro.search_next_page = None;
+                            s.pro.loading_more_search = false;
+                            s.current_view = View::SearchResults {
+                                query: query_clone,
+                                videos: Some(Err(e)),
+                            };
+                        }
+                    }
                 }
             }
             ctx.request_repaint();
@@ -637,23 +850,210 @@ pub fn fetch_search_results(
     );
 }
 
+pub fn spawn_load_more_search_results(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    query: String,
+    filter: Option<youtube_client_lib::SearchFilter>,
+    page_token: String,
+) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.loading_more_search = true;
+    }
+    ctx.request_repaint();
+    let query_clone = query.clone();
+    spawn_client_action(
+        state,
+        ctx,
+        "search_videos",
+        move |client| async move {
+            let mut page = client
+                .search_entities_page_with_filter(&query, 25, Some(&page_token), filter.as_ref())
+                .await
+                .map_err(|e| format!("Failed to load more search results: {e}"))?;
+            let mut video_batch: Vec<Video> = page
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    youtube_client_lib::SearchResultItem::Video(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !video_batch.is_empty() {
+                let _ = client.enrich_videos_batch(&mut video_batch).await;
+                let enriched_map: std::collections::HashMap<String, Video> =
+                    video_batch.into_iter().map(|v| (v.id.clone(), v)).collect();
+                for it in &mut page.items {
+                    if let youtube_client_lib::SearchResultItem::Video(v) = it {
+                        if let Some(enr) = enriched_map.get(&v.id) {
+                            *v = enr.clone();
+                        }
+                    }
+                }
+            }
+            Ok(page)
+        },
+        move |res, s, ctx| {
+            s.pro.loading_more_search = false;
+            if let View::SearchResults {
+                query: current_q,
+                videos,
+            } = &mut s.current_view
+            {
+                if current_q == &query_clone {
+                    match res {
+                        Ok(page) => {
+                            let new_vids: Vec<Video> = page
+                                .items
+                                .iter()
+                                .filter_map(|it| match it {
+                                    youtube_client_lib::SearchResultItem::Video(v) => {
+                                        Some(v.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            s.pro.search_entities.extend(page.items);
+                            s.pro.search_next_page = page.next_page_token;
+                            if let Some(Ok(list)) = videos {
+                                Arc::make_mut(list).extend(new_vids);
+                            }
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
+                }
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
+pub fn spawn_request_search_suggestions(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    prefix: String,
+) {
+    let clean = prefix.trim().to_string();
+    {
+        let mut s = lock_state(&state);
+        if clean.len() < 2 {
+            s.pro.last_suggest_prefix.clear();
+            s.pro.search_suggestions.clear();
+            return;
+        }
+        if s.pro.last_suggest_prefix == clean {
+            return;
+        }
+        s.pro.last_suggest_prefix = clean.clone();
+        if s.mock_backend.is_some() {
+            s.pro.search_suggestions = vec![format!("{clean} tutorial"), format!("{clean} rust")];
+            return;
+        }
+    }
+    tokio::spawn(async move {
+        let cfg = youtube_client_lib::load_config();
+        let http = youtube_client_lib::utils::default_http_client();
+        let sugs = youtube_client_lib::fetch_search_suggestions(
+            &http,
+            &clean,
+            cfg.invidious_instance.as_deref(),
+            8,
+        )
+        .await;
+        let mut s = lock_state(&state);
+        if s.pro.last_suggest_prefix == clean {
+            s.pro.search_suggestions = sugs;
+            ctx.request_repaint();
+        }
+    });
+}
+
 pub fn spawn_fetch_playlists(state: Arc<Mutex<AppState>>, ctx: egui::Context) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.playlists_next_page = None;
+        s.pro.loading_more_playlists = false;
+    }
     spawn_client_action(
         state,
         ctx,
         "fetch_playlists",
         |client| async move {
             client
-                .list_playlists(50)
+                .list_playlists_page(50, None)
                 .await
                 .map_err(|e| format!("Failed to fetch playlists: {e}"))
         },
         |res, s, ctx| {
-            s.playlists = Some(res.clone().map(Arc::new));
+            let mapped = match res {
+                Ok(page) => {
+                    s.pro.playlists_next_page = page.next_page_token;
+                    Ok(Arc::new(page.items))
+                }
+                Err(e) => {
+                    s.pro.playlists_next_page = None;
+                    Err(e)
+                }
+            };
+            s.pro.loading_more_playlists = false;
+            s.playlists = Some(mapped.clone());
             if let View::Playlists { playlists: _ } = &s.current_view {
                 s.current_view = View::Playlists {
-                    playlists: Some(res.map(Arc::new)),
+                    playlists: Some(mapped),
                 };
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
+pub fn spawn_load_more_playlists(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    page_token: String,
+) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.loading_more_playlists = true;
+    }
+    ctx.request_repaint();
+    spawn_client_action(
+        state,
+        ctx,
+        "fetch_more_playlists",
+        move |client| async move {
+            client
+                .list_playlists_page(50, Some(&page_token))
+                .await
+                .map_err(|e| format!("Failed to load more playlists: {e}"))
+        },
+        |res, s, ctx| {
+            s.pro.loading_more_playlists = false;
+            match res {
+                Ok(page) => {
+                    s.pro.playlists_next_page = page.next_page_token;
+                    if let Some(Ok(list)) = &mut s.playlists {
+                        let v = Arc::make_mut(list);
+                        for pl in page.items.iter() {
+                            if !v.iter().any(|p| p.id == pl.id) {
+                                v.push(pl.clone());
+                            }
+                        }
+                    }
+                    if let View::Playlists {
+                        playlists: Some(Ok(list)),
+                    } = &mut s.current_view
+                    {
+                        let v = Arc::make_mut(list);
+                        for pl in page.items {
+                            if !v.iter().any(|p| p.id == pl.id) {
+                                v.push(pl);
+                            }
+                        }
+                    }
+                }
+                Err(e) => s.set_toast(e, true),
             }
             ctx.request_repaint();
         },
@@ -666,16 +1066,23 @@ pub fn fetch_playlist_videos(
     playlist_id: String,
     _playlist_title: String,
 ) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.playlist_videos_next_page = None;
+        s.pro.loading_more_playlist_videos = false;
+    }
     let playlist_id_clone = playlist_id.clone();
     spawn_client_action(
         state,
         ctx,
         "fetch_playlist_videos",
         move |client| async move {
-            client
-                .list_playlist_videos(&playlist_id, 50)
+            let mut page = client
+                .list_playlist_videos_page(&playlist_id, 50, None)
                 .await
-                .map_err(|e| format!("Failed to fetch playlist videos: {e}"))
+                .map_err(|e| format!("Failed to fetch playlist videos: {e}"))?;
+            let _ = client.enrich_videos_batch(&mut page.items).await;
+            Ok(page)
         },
         move |res, s, ctx| {
             if let View::PlaylistVideos {
@@ -685,11 +1092,138 @@ pub fn fetch_playlist_videos(
             } = &s.current_view
             {
                 if current_id == &playlist_id_clone {
+                    let mapped = match res {
+                        Ok(page) => {
+                            s.pro.playlist_videos_next_page = page.next_page_token;
+                            Ok(Arc::new(page.items))
+                        }
+                        Err(e) => {
+                            s.pro.playlist_videos_next_page = None;
+                            Err(e)
+                        }
+                    };
+                    s.pro.loading_more_playlist_videos = false;
                     s.current_view = View::PlaylistVideos {
                         playlist_id: playlist_id_clone,
                         playlist_title: current_title.clone(),
-                        videos: Some(res.map(Arc::new)),
+                        videos: Some(mapped),
                     };
+                }
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
+pub fn spawn_load_more_playlist_videos(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    playlist_id: String,
+    page_token: String,
+) {
+    {
+        let mut s = lock_state(&state);
+        s.pro.loading_more_playlist_videos = true;
+    }
+    ctx.request_repaint();
+    let pid_clone = playlist_id.clone();
+    spawn_client_action(
+        state,
+        ctx,
+        "fetch_more_playlist_videos",
+        move |client| async move {
+            let mut page = client
+                .list_playlist_videos_page(&playlist_id, 50, Some(&page_token))
+                .await
+                .map_err(|e| format!("Failed to load more playlist videos: {e}"))?;
+            let _ = client.enrich_videos_batch(&mut page.items).await;
+            Ok(page)
+        },
+        move |res, s, ctx| {
+            s.pro.loading_more_playlist_videos = false;
+            if let View::PlaylistVideos {
+                playlist_id: current_id,
+                videos: Some(Ok(list)),
+                ..
+            } = &mut s.current_view
+            {
+                if current_id == &pid_clone {
+                    match res {
+                        Ok(page) => {
+                            Arc::make_mut(list).extend(page.items);
+                            s.pro.playlist_videos_next_page = page.next_page_token;
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
+                }
+            }
+            ctx.request_repaint();
+        },
+    );
+}
+
+pub fn spawn_load_all_playlist_videos(
+    state: Arc<Mutex<AppState>>,
+    ctx: egui::Context,
+    playlist_id: String,
+) {
+    let start_token = {
+        let mut s = lock_state(&state);
+        let tok = s.pro.playlist_videos_next_page.clone();
+        if tok.is_none() {
+            return;
+        }
+        s.pro.loading_more_playlist_videos = true;
+        tok
+    };
+    ctx.request_repaint();
+    let pid_clone = playlist_id.clone();
+    spawn_client_action(
+        state,
+        ctx,
+        "fetch_all_playlist_videos",
+        move |client| async move {
+            let mut collected = Vec::new();
+            let mut token = start_token;
+            let mut pages = 0usize;
+            while let Some(tok) = token.clone() {
+                if pages >= 20 {
+                    break;
+                }
+                let page = client
+                    .list_playlist_videos_page(&playlist_id, 50, Some(&tok))
+                    .await
+                    .map_err(|e| format!("Failed to fetch remaining playlist items: {e}"))?;
+                collected.extend(page.items);
+                token = page.next_page_token.filter(|t| !t.is_empty());
+                pages += 1;
+            }
+            if !collected.is_empty() {
+                let _ = client.enrich_videos_batch(&mut collected).await;
+            }
+            Ok((collected, token))
+        },
+        move |res, s, ctx| {
+            s.pro.loading_more_playlist_videos = false;
+            if let View::PlaylistVideos {
+                playlist_id: current_id,
+                videos: Some(Ok(list)),
+                ..
+            } = &mut s.current_view
+            {
+                if current_id == &pid_clone {
+                    match res {
+                        Ok((more, next_tok)) => {
+                            let added = more.len();
+                            Arc::make_mut(list).extend(more);
+                            s.pro.playlist_videos_next_page = next_tok;
+                            s.set_toast(
+                                format!("Loaded {added} additional playlist items."),
+                                false,
+                            );
+                        }
+                        Err(e) => s.set_toast(e, true),
+                    }
                 }
             }
             ctx.request_repaint();

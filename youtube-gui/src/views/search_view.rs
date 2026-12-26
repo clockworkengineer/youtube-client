@@ -83,9 +83,15 @@ pub fn render_search_view(
 ) -> Option<PendingAction> {
     let mut action = None;
 
-    let recent_searches: Vec<String> = {
+    let (recent_searches, suggestions, search_entities, next_page_token, loading_more) = {
         let s = lock_state(state);
-        s.recent_searches.iter().cloned().collect()
+        (
+            s.recent_searches.iter().cloned().collect::<Vec<String>>(),
+            s.pro.search_suggestions.clone(),
+            s.pro.search_entities.clone(),
+            s.pro.search_next_page.clone(),
+            s.pro.loading_more_search,
+        )
     };
 
     ui.horizontal(|ui| {
@@ -98,9 +104,15 @@ pub fn render_search_view(
         ui.add_space(16.0);
         let response = ui.add(
             egui::TextEdit::singleline(search_query)
-                .hint_text("Search videos, channels, topics...")
+                .hint_text("Search videos, channels, playlists...")
                 .desired_width(300.0),
         );
+        if response.changed() {
+            let trimmed = search_query.trim().to_string();
+            if trimmed.len() >= 2 {
+                action = Some(PendingAction::RequestSearchSuggestions { prefix: trimmed });
+            }
+        }
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = search_query.trim().to_string();
             if !q.is_empty() {
@@ -136,6 +148,31 @@ pub fn render_search_view(
             "Each YouTube search costs 100 API quota units. Use recent search chips or Subscriptions/New Videos to conserve quota.",
         );
     });
+
+    // Live Zero-Quota Autocomplete Suggestions Bar
+    if !suggestions.is_empty() && !search_query.trim().is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("✨ Suggestions:")
+                    .size(12.0)
+                    .color(egui::Color32::from_rgb(130, 210, 255)),
+            );
+            for sug in &suggestions {
+                if ui
+                    .small_button(format!("🔍 {sug}"))
+                    .on_hover_text("Click to search (0 quota units used for autocomplete)")
+                    .clicked()
+                {
+                    *search_query = sug.clone();
+                    action = Some(PendingAction::Search {
+                        query: sug.clone(),
+                        filter: Some(filter_state.to_search_filter()),
+                    });
+                }
+            }
+        });
+    }
 
     // Recent Searches bar (Heuristic 6: Recognition Rather Than Recall)
     if !recent_searches.is_empty() {
@@ -330,7 +367,7 @@ pub fn render_search_view(
             }
         }
         Some(Ok(vids)) => {
-            if vids.is_empty() {
+            if vids.is_empty() && search_entities.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
                     ui.label("No search results found. Try broadening your filters or keywords.");
@@ -339,20 +376,160 @@ pub fn render_search_view(
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for video in vids.iter() {
-                            let mut card_action = PendingAction::None;
-                            draw_video_card(
-                                state,
-                                http_client,
-                                audio_tx,
-                                ui,
-                                ctx,
-                                video,
-                                &mut card_action,
-                            );
-                            if !matches!(card_action, PendingAction::None) {
-                                action = Some(card_action);
+                        if !search_entities.is_empty() {
+                            for entity in &search_entities {
+                                match entity {
+                                    youtube_client_lib::SearchResultItem::Video(video) => {
+                                        let mut card_action = PendingAction::None;
+                                        draw_video_card(
+                                            state,
+                                            http_client,
+                                            audio_tx,
+                                            ui,
+                                            ctx,
+                                            video,
+                                            &mut card_action,
+                                        );
+                                        if !matches!(card_action, PendingAction::None) {
+                                            action = Some(card_action);
+                                        }
+                                    }
+                                    youtube_client_lib::SearchResultItem::Channel(ch) => {
+                                        ui.group(|ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new("📺").size(26.0));
+                                                ui.add_space(10.0);
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&ch.title)
+                                                            .size(16.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    );
+                                                    if !ch.description.is_empty() {
+                                                        ui.label(
+                                                            egui::RichText::new(&ch.description)
+                                                                .size(12.0)
+                                                                .color(egui::Color32::GRAY),
+                                                        );
+                                                    }
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.button("➕ Subscribe").clicked() {
+                                                            action =
+                                                                Some(PendingAction::Subscribe {
+                                                                    channel_id: ch
+                                                                        .channel_id
+                                                                        .clone(),
+                                                                });
+                                                        }
+                                                        if ui.button("📺 Open Channel").clicked()
+                                                        {
+                                                            action =
+                                                                Some(PendingAction::LoadChannel {
+                                                                    id: ch.channel_id.clone(),
+                                                                    title: ch.title.clone(),
+                                                                    description: ch
+                                                                        .description
+                                                                        .clone(),
+                                                                });
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                    youtube_client_lib::SearchResultItem::Playlist(pl) => {
+                                        ui.group(|ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new("📂").size(26.0));
+                                                ui.add_space(10.0);
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&pl.title)
+                                                            .size(16.0)
+                                                            .strong()
+                                                            .color(egui::Color32::WHITE),
+                                                    );
+                                                    if !pl.description.is_empty() {
+                                                        ui.label(
+                                                            egui::RichText::new(&pl.description)
+                                                                .size(12.0)
+                                                                .color(egui::Color32::GRAY),
+                                                        );
+                                                    }
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui.button("📤 M3U8").clicked() {
+                                                            action = Some(
+                                                                PendingAction::ExportPlaylistM3u8 {
+                                                                    playlist_id: pl.id.clone(),
+                                                                    title: pl.title.clone(),
+                                                                },
+                                                            );
+                                                        }
+                                                        if ui.button("📂 Open Playlist").clicked()
+                                                        {
+                                                            action = Some(
+                                                                PendingAction::LoadPlaylistVideos {
+                                                                    id: pl.id.clone(),
+                                                                    title: pl.title.clone(),
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                        ui.add_space(6.0);
+                                    }
+                                }
                             }
+                        } else {
+                            for video in vids.iter() {
+                                let mut card_action = PendingAction::None;
+                                draw_video_card(
+                                    state,
+                                    http_client,
+                                    audio_tx,
+                                    ui,
+                                    ctx,
+                                    video,
+                                    &mut card_action,
+                                );
+                                if !matches!(card_action, PendingAction::None) {
+                                    action = Some(card_action);
+                                }
+                            }
+                        }
+
+                        if let Some(tok) = next_page_token {
+                            ui.add_space(8.0);
+                            ui.vertical_centered(|ui| {
+                                if loading_more {
+                                    ui.spinner();
+                                    ui.label("Loading more results...");
+                                } else if ui
+                                    .button(egui::RichText::new("⬇ Load More Results").strong())
+                                    .clicked()
+                                {
+                                    action = Some(PendingAction::LoadMoreSearchResults {
+                                        query: search_query.trim().to_string(),
+                                        filter: Some(filter_state.to_search_filter()),
+                                        page_token: tok,
+                                    });
+                                }
+                            });
+                            ui.add_space(12.0);
                         }
                     });
             }

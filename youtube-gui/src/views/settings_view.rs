@@ -368,8 +368,17 @@ pub fn render_settings_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.player_path)
                                 .hint_text("Leave empty for automatic detection")
-                                .desired_width(280.0),
+                                .desired_width(250.0),
                         );
+                        if ui
+                            .button("📁 Browse...")
+                            .on_hover_text("Select player executable using native OS file dialog")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::PickNativePath {
+                                target: crate::types::FilePickerTarget::PlayerPath,
+                            });
+                        }
                     });
                 });
             });
@@ -403,8 +412,17 @@ pub fn render_settings_view(
                         ui.label("Downloads Directory:");
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.downloads_dir)
-                                .desired_width(260.0),
+                                .desired_width(230.0),
                         );
+                        if ui
+                            .button("📁 Browse...")
+                            .on_hover_text("Choose downloads directory using native OS folder dialog")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::PickNativePath {
+                                target: crate::types::FilePickerTarget::DownloadsDir,
+                            });
+                        }
                         if ui
                             .button("📂 Open")
                             .on_hover_text("Open downloads folder")
@@ -681,8 +699,17 @@ pub fn render_settings_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.cookies_file)
                                 .hint_text("Optional Netscape cookies.txt path...")
-                                .desired_width(280.0),
+                                .desired_width(240.0),
                         );
+                        if ui
+                            .button("📁 Browse...")
+                            .on_hover_text("Select cookies.txt file")
+                            .clicked()
+                        {
+                            action = Some(PendingAction::PickNativePath {
+                                target: crate::types::FilePickerTarget::CookiesFile,
+                            });
+                        }
                     });
                 });
             });
@@ -805,8 +832,13 @@ pub fn render_settings_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.import_file_path)
                                 .hint_text("Path to subscriptions file...")
-                                .desired_width(240.0),
+                                .desired_width(210.0),
                         );
+                        if ui.button("📁 Browse...").clicked() {
+                            action = Some(PendingAction::PickNativePath {
+                                target: crate::types::FilePickerTarget::ImportSubscriptions,
+                            });
+                        }
                         let can_import = !form_state.import_file_path.trim().is_empty();
                         if ui
                             .add_enabled(
@@ -858,8 +890,13 @@ pub fn render_settings_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut form_state.backup_file_path)
                                 .hint_text("Path to youtube_workspace_backup.json...")
-                                .desired_width(240.0),
+                                .desired_width(210.0),
                         );
+                        if ui.button("📁 Browse...").clicked() {
+                            action = Some(PendingAction::PickNativePath {
+                                target: crate::types::FilePickerTarget::RestoreBackup,
+                            });
+                        }
                         let can_restore = !form_state.backup_file_path.trim().is_empty();
                         if ui
                             .add_enabled(can_restore, egui::Button::new("♻ Restore"))
@@ -869,7 +906,59 @@ pub fn render_settings_view(
                                 path: std::path::PathBuf::from(form_state.backup_file_path.trim()),
                             });
                         }
+                        if ui
+                            .add_enabled(can_restore, egui::Button::new("🔄 Merge Sync"))
+                            .on_hover_text(
+                                "Conflict-free CRDT merge of watched videos, timestamps, bookmarks & playlists from another device",
+                            )
+                            .clicked()
+                        {
+                            let pw_id = ui.make_persistent_id("sync_passphrase_temp");
+                            let pw = ui.data_mut(|d| d.get_temp::<String>(pw_id)).unwrap_or_default();
+                            action = Some(PendingAction::MergeWorkspaceSyncFile {
+                                path: std::path::PathBuf::from(form_state.backup_file_path.trim()),
+                                passphrase: (!pw.trim().is_empty()).then_some(pw),
+                            });
+                        }
                     });
+
+                    ui.add_space(6.0);
+                    let pw_id = ui.make_persistent_id("sync_passphrase_temp");
+                    let mut sync_pw = ui
+                        .data_mut(|d| d.get_temp::<String>(pw_id))
+                        .unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("🔒 E2EE Sync Passphrase:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut sync_pw)
+                                .password(true)
+                                .hint_text("Passphrase for encrypted Dropbox/Syncthing sync...")
+                                .desired_width(220.0),
+                        );
+                        let has_pw = !sync_pw.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                has_pw,
+                                egui::Button::new("🔐 Export Encrypted Sync (.enc.json)"),
+                            )
+                            .on_hover_text(
+                                "Save authenticated encrypted workspace snapshot to youtube_workspace.enc.json",
+                            )
+                            .clicked()
+                        {
+                            action = Some(PendingAction::ExportEncryptedWorkspaceBackup {
+                                path: state.downloads_dir.join("youtube_workspace.enc.json"),
+                                passphrase: sync_pw.trim().to_string(),
+                            });
+                        }
+                        if youtube_client_lib::is_portable_mode() {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(130, 235, 160),
+                                "🎒 Portable Mode Active",
+                            );
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(pw_id, sync_pw));
                 });
             });
 
@@ -924,6 +1013,30 @@ pub fn render_settings_view(
                         }
 
                         if ui
+                            .button(
+                                egui::RichText::new("⬇ Install Portable yt-dlp")
+                                    .color(egui::Color32::from_rgb(130, 235, 165))
+                                    .strong(),
+                            )
+                            .on_hover_text(
+                                "Download standalone portable yt-dlp directly into <app_data>/bin (zero system PATH setup required)",
+                            )
+                            .clicked()
+                        {
+                            action = Some(PendingAction::InstallPortableYtDlp);
+                        }
+
+                        if ui
+                            .button("🩺 Test Stream Auth")
+                            .on_hover_text(
+                                "Verify YouTube stream extraction & cookie configuration using yt-dlp --simulate",
+                            )
+                            .clicked()
+                        {
+                            action = Some(PendingAction::TestStreamAuth);
+                        }
+
+                        if ui
                             .button("📄 Open Log File")
                             .on_hover_text("Open the diagnostic client log file in your default text editor")
                             .clicked()
@@ -945,6 +1058,39 @@ pub fn render_settings_view(
                     });
 
                     ui.add_space(6.0);
+                    if youtube_client_lib::detect_firefox_available()
+                        && form_state.cookies_from_browser != "firefox"
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "💡 Firefox detected on this system (recommended for DPAPI-free YouTube cookies):",
+                                )
+                                .size(11.5)
+                                .color(egui::Color32::from_rgb(140, 210, 255)),
+                            );
+                            if ui.small_button("Use Firefox Cookies").clicked() {
+                                form_state.cookies_from_browser = "firefox".to_string();
+                            }
+                        });
+                    }
+                    if let Some(ref auth_res) = state.pro.stream_auth_status {
+                        match auth_res {
+                            Ok(ok_msg) => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(110, 235, 145),
+                                    format!("✔ {ok_msg}"),
+                                );
+                            }
+                            Err(err_msg) => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(255, 120, 120),
+                                    format!("⚠ {err_msg}"),
+                                );
+                            }
+                        }
+                    }
+
                     ui.collapsing("Diagnostic File Paths", |ui| {
                         let token_path = youtube_client_lib::resolve_token_cache_path();
                         ui.label(

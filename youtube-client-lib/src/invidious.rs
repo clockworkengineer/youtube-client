@@ -54,20 +54,46 @@ impl InvidiousClient {
                     .and_then(|a| a.as_str())
                     .unwrap_or_default()
                     .to_string();
+                let channel_id = v
+                    .get("authorId")
+                    .and_then(|a| a.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let duration_seconds = v
+                    .get("lengthSeconds")
+                    .and_then(|d| d.as_u64())
+                    .filter(|&d| d > 0);
+                let view_count = v.get("viewCount").and_then(|c| c.as_u64());
+                let live_status = if v.get("liveNow").and_then(|b| b.as_bool()).unwrap_or(false) {
+                    Some(crate::models::LiveBroadcastStatus::Live)
+                } else if v
+                    .get("isUpcoming")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false)
+                {
+                    Some(crate::models::LiveBroadcastStatus::Upcoming)
+                } else {
+                    None
+                };
                 let published_at = v
                     .get("publishedText")
                     .and_then(|p| p.as_str())
                     .unwrap_or_default()
                     .to_string();
                 let thumbnail_url = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
-                Some(Video::new(
+                let mut vid = Video::new(
                     id,
                     title,
                     description,
                     published_at,
                     thumbnail_url,
                     channel_title,
-                ))
+                );
+                vid.channel_id = channel_id;
+                vid.duration_seconds = duration_seconds;
+                vid.view_count = view_count;
+                vid.live_status = live_status;
+                Some(vid)
             })
             .collect();
 

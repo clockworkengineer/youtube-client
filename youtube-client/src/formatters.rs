@@ -495,6 +495,7 @@ mod tests {
             thumbnail_url: "https://example.com/thumb.jpg".to_string(),
             channel_title: "Rust Channel".to_string(),
             playlist_item_id: None,
+            ..Default::default()
         };
 
         let formatter = JsonFormatter;
@@ -513,6 +514,7 @@ mod tests {
             thumbnail_url: "https://example.com/thumb.jpg".to_string(),
             channel_title: "Rust Channel".to_string(),
             playlist_item_id: None,
+            ..Default::default()
         };
 
         let formatter = CsvFormatter;
@@ -532,6 +534,7 @@ mod tests {
                 thumbnail_url: "https://example.com/thumb.jpg".to_string(),
                 channel_title: "Rust Channel".to_string(),
                 playlist_item_id: None,
+                ..Default::default()
             }],
             Some("NEXT_PAGE".to_string()),
         );

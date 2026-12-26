@@ -56,7 +56,8 @@ pub async fn stream_audio_rodio(
     }
 
     let url = format!("https://www.youtube.com/watch?v={video_id}");
-    let mut cmd = tokio::process::Command::new("yt-dlp");
+    let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
+    let mut cmd = tokio::process::Command::new(ytdlp_bin);
     cmd.arg("-f")
         .arg("bestaudio")
         .arg("-o")

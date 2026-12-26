@@ -64,20 +64,12 @@ async fn test_streaming_videos_backend() {
             Video {
                 id: "v1".to_string(),
                 title: "Video 1".to_string(),
-                description: String::new(),
-                published_at: String::new(),
-                channel_title: String::new(),
-                thumbnail_url: String::new(),
-                playlist_item_id: None,
+                ..Default::default()
             },
             Video {
                 id: "v2".to_string(),
                 title: "Video 2".to_string(),
-                description: String::new(),
-                published_at: String::new(),
-                channel_title: String::new(),
-                thumbnail_url: String::new(),
-                playlist_item_id: None,
+                ..Default::default()
             },
         ];
         vids.insert("UC_test".to_string(), list);

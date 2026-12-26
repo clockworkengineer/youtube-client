@@ -76,6 +76,106 @@ impl From<&LocalPlaylist> for Playlist {
     }
 }
 
+/// Dynamic query specification for an auto-populated Smart Playlist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartPlaylistRule {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub unwatched_only: bool,
+    #[serde(default)]
+    pub in_progress_only: bool,
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default)]
+    pub min_duration_secs: Option<u64>,
+    #[serde(default)]
+    pub max_duration_secs: Option<u64>,
+}
+
+impl SmartPlaylistRule {
+    /// Built-in default Smart Playlists for instant productivity.
+    pub fn built_in_presets() -> Vec<Self> {
+        vec![
+            Self {
+                id: "smart_quick_unwatched".into(),
+                title: "⚡ Quick Unwatched (< 15m)".into(),
+                unwatched_only: true,
+                in_progress_only: false,
+                keyword: String::new(),
+                min_duration_secs: Some(61),
+                max_duration_secs: Some(900),
+            },
+            Self {
+                id: "smart_longform".into(),
+                title: "🎧 Long-Form Talks & Podcasts (> 25m)".into(),
+                unwatched_only: false,
+                in_progress_only: false,
+                keyword: String::new(),
+                min_duration_secs: Some(1500),
+                max_duration_secs: None,
+            },
+            Self {
+                id: "smart_continue".into(),
+                title: "▶ Continue Watching (In Progress)".into(),
+                unwatched_only: false,
+                in_progress_only: true,
+                keyword: String::new(),
+                min_duration_secs: None,
+                max_duration_secs: None,
+            },
+        ]
+    }
+
+    /// Evaluate this rule against candidate videos and watch state.
+    pub fn evaluate(
+        &self,
+        candidates: &[Video],
+        watched_ids: &std::collections::HashSet<String>,
+        in_progress_ids: &std::collections::HashSet<String>,
+    ) -> Vec<Video> {
+        let kw = self.keyword.trim().to_lowercase();
+        let mut seen = std::collections::HashSet::new();
+        candidates
+            .iter()
+            .filter(|v| {
+                if !seen.insert(v.id.clone()) {
+                    return false;
+                }
+                if self.unwatched_only && watched_ids.contains(&v.id) {
+                    return false;
+                }
+                if self.in_progress_only && !in_progress_ids.contains(&v.id) {
+                    return false;
+                }
+                if !kw.is_empty()
+                    && !v.title.to_lowercase().contains(&kw)
+                    && !v.channel_title.to_lowercase().contains(&kw)
+                {
+                    return false;
+                }
+                if let Some(min_d) = self.min_duration_secs {
+                    if min_d > 60 && v.is_short() {
+                        return false;
+                    }
+                    if let Some(d) = v.duration_seconds {
+                        if d < min_d {
+                            return false;
+                        }
+                    }
+                }
+                if let (Some(max_d), Some(d)) = (self.max_duration_secs, v.duration_seconds) {
+                    if d > max_d {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// Serializable root document for `local_profile.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalProfileData {
@@ -87,6 +187,8 @@ pub struct LocalProfileData {
     pub groups: Vec<String>,
     #[serde(default = "default_local_playlists")]
     pub playlists: Vec<LocalPlaylist>,
+    #[serde(default = "SmartPlaylistRule::built_in_presets")]
+    pub smart_playlists: Vec<SmartPlaylistRule>,
     #[serde(default)]
     pub filter_rules: FeedFilterRules,
 }
@@ -112,6 +214,7 @@ impl Default for LocalProfileData {
             subscriptions: Vec::new(),
             groups: Vec::new(),
             playlists: default_local_playlists(),
+            smart_playlists: SmartPlaylistRule::built_in_presets(),
             filter_rules: FeedFilterRules::default(),
         }
     }
@@ -513,6 +616,95 @@ impl LocalProfileStore {
     }
 
     // --- Filter Rules ---
+
+    /// List configured Smart Playlists.
+    pub fn list_smart_playlists(&self) -> Vec<SmartPlaylistRule> {
+        self.read_data().smart_playlists.clone()
+    }
+
+    /// Save or clone an entire snapshot of videos into a local playlist (Hybrid Cloud -> Local backup).
+    pub fn save_playlist_snapshot(
+        &self,
+        title: &str,
+        description: &str,
+        mut videos: Vec<Video>,
+    ) -> Result<Playlist> {
+        let now = now_unix_secs();
+        let id = format!(
+            "local_pl_{}_{}",
+            now,
+            crate::utils::sanitize_identifier(title)
+        );
+        for v in &mut videos {
+            v.playlist_item_id = Some(format!("{id}::{}", v.id));
+        }
+        let pl = LocalPlaylist {
+            id,
+            title: title.trim().to_string(),
+            description: description.to_string(),
+            items: videos,
+            updated_at: now,
+        };
+        let out = Playlist::from(&pl);
+        {
+            let mut data = self.write_data();
+            data.playlists.push(pl);
+        }
+        self.save()?;
+        Ok(out)
+    }
+
+    /// Remove duplicate video IDs or empty/unavailable placeholders from a local playlist.
+    pub fn deduplicate_playlist(&self, playlist_id: &str) -> Result<usize> {
+        let removed = {
+            let mut data = self.write_data();
+            let pl = data
+                .playlists
+                .iter_mut()
+                .find(|p| p.id == playlist_id)
+                .ok_or_else(|| {
+                    YoutubeError::Other(format!("Local playlist '{playlist_id}' not found"))
+                })?;
+            let before = pl.items.len();
+            let mut seen = std::collections::HashSet::new();
+            pl.items
+                .retain(|v| !v.id.trim().is_empty() && seen.insert(v.id.clone()));
+            let diff = before.saturating_sub(pl.items.len());
+            if diff > 0 {
+                pl.updated_at = now_unix_secs();
+            }
+            diff
+        };
+        if removed > 0 {
+            self.save()?;
+        }
+        Ok(removed)
+    }
+
+    /// Reorder an item inside a local playlist (`from_idx` -> `to_idx`).
+    pub fn move_playlist_video(
+        &self,
+        playlist_id: &str,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> Result<()> {
+        {
+            let mut data = self.write_data();
+            let pl = data
+                .playlists
+                .iter_mut()
+                .find(|p| p.id == playlist_id)
+                .ok_or_else(|| {
+                    YoutubeError::Other(format!("Local playlist '{playlist_id}' not found"))
+                })?;
+            if from_idx < pl.items.len() && to_idx < pl.items.len() && from_idx != to_idx {
+                let item = pl.items.remove(from_idx);
+                pl.items.insert(to_idx, item);
+                pl.updated_at = now_unix_secs();
+            }
+        }
+        self.save()
+    }
 
     /// Get the current feed filter rules.
     pub fn filter_rules(&self) -> FeedFilterRules {

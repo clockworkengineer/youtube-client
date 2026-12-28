@@ -1896,9 +1896,6 @@ fn spawn_mpv_ipc_sync_loop(
                                     pos = target_sec;
                                 }
                             }
-                            if pending_seek_target.is_some() {
-                                s.player_state.pending_mpv_seek = None;
-                            }
                             s.player_state.position_secs = pos as f32;
                         }
                         if let Some(dur) = dur_opt {
@@ -1950,7 +1947,7 @@ fn spawn_mpv_ipc_sync_loop(
                         };
 
                         s.record_playback_progress(
-                            active_vid,
+                            active_vid.clone(),
                             pos,
                             dur,
                             cur_title,
@@ -1976,7 +1973,18 @@ fn spawn_mpv_ipc_sync_loop(
                         }
                     }
 
-                    if let Some(seek_sec) = pending_seek_target.or(sb_seek_target) {
+                    if let Some(seek_sec) = pending_seek_target {
+                        if ipc.seek_absolute(seek_sec).is_ok() {
+                            let mut s = lock_state(&state);
+                            if s.player_state
+                                .pending_mpv_seek
+                                .as_ref()
+                                .is_some_and(|(v, _)| v == &active_vid)
+                            {
+                                s.player_state.pending_mpv_seek = None;
+                            }
+                        }
+                    } else if let Some(seek_sec) = sb_seek_target {
                         let _ = ipc.seek_absolute(seek_sec);
                     }
 

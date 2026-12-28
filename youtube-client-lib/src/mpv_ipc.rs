@@ -363,14 +363,26 @@ impl MpvIpcClient {
     /// Seek relative seconds (e.g. +10.0 or -10.0).
     pub fn seek_relative(&self, seconds: f64) -> Result<()> {
         let sec_str = format!("{seconds}");
-        let _ = self.send_command(&["seek", &sec_str, "relative"])?;
+        let _ = self.send_commands_internal(&[&["seek", &sec_str, "relative"]], true)?;
         Ok(())
     }
 
-    /// Seek to an absolute timestamp in seconds.
+    /// Seek to an absolute timestamp in seconds, retrying transient Windows named-pipe
+    /// recreation and verifying that MPV accepted the seek (`"error": "success"`).
     pub fn seek_absolute(&self, seconds: f64) -> Result<()> {
         let sec_str = format!("{seconds:.2}");
-        let _ = self.send_command(&["seek", &sec_str, "absolute"])?;
+        let replies = self.send_commands_internal(&[&["seek", &sec_str, "absolute"]], true)?;
+        if let Some(err) = replies
+            .first()
+            .and_then(|r| r.get("error"))
+            .and_then(|e| e.as_str())
+        {
+            if err != "success" {
+                return Err(YoutubeError::Media(format!(
+                    "MPV seek_absolute returned error: {err}"
+                )));
+            }
+        }
         Ok(())
     }
 

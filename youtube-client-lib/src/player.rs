@@ -43,7 +43,7 @@ pub struct PlayOptions {
     /// Optional maximum vertical video resolution cap (e.g. `1080`, `720`, `2160`).
     pub max_resolution_height: Option<u32>,
     /// Optional native window handle (`--wid`) for child-window video embedding.
-    pub embed_wid: Option<u64>,
+    pub embed_wid: Option<i64>,
     /// Optional MPV `--geometry=WxH+X+Y` placement for docked theater viewport alignment.
     pub window_geometry: Option<String>,
     /// Launch borderless always-on-top window (for docked theater stage overlay).
@@ -136,7 +136,7 @@ impl PlayOptions {
     }
 
     /// Embed MPV inside a native window handle (`--wid`).
-    pub fn with_embed_wid(mut self, wid: Option<u64>) -> Self {
+    pub fn with_embed_wid(mut self, wid: Option<i64>) -> Self {
         self.embed_wid = wid;
         self
     }
@@ -321,6 +321,7 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         cmd.arg(format!("--wid={wid}"));
         cmd.arg("--force-window=immediate");
         cmd.arg("--keepaspect=yes");
+        cmd.arg("--osc=yes");
         cmd.arg("--input-vo-keyboard=yes");
     } else {
         cmd.arg("--force-window=immediate");
@@ -360,7 +361,7 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         }
     }
 
-    if !opts.audio_only {
+    if !opts.audio_only && opts.embed_wid.is_none() {
         if opts.pip_mode {
             cmd.arg("--ontop");
             cmd.arg("--no-border");
@@ -370,6 +371,7 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
             if opts.borderless_ontop {
                 cmd.arg("--ontop");
                 cmd.arg("--no-border");
+                cmd.arg("--keepaspect-window=no");
             }
             if let Some(ref geom) = opts.window_geometry {
                 cmd.arg(format!("--geometry={geom}"));
@@ -390,11 +392,29 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         || target_str.starts_with("edl://");
 
     if is_url {
+        // Reduce initial cache pause wait for faster time-to-first-frame.
+        // Note: Do NOT pass ffmpeg `reconnect=1` / `http_persistent=0` here — on YouTube HLS
+        // (m3u8) playlists, `reconnect=1` triggers bogus EOF reconnect loops on every chunk and
+        // `http_persistent=0` triggers Google CDN TLS handshake resets (-0x7280).
+        cmd.arg("--cache-pause-wait=0.5");
+
+        let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
+        if ytdlp_bin.is_file() {
+            cmd.arg(format!(
+                "--script-opts-append=ytdl_hook-ytdl_path={}",
+                ytdlp_bin.display()
+            ));
+        }
+
         if opts.audio_only {
             cmd.arg("--ytdl-format=bestaudio/best");
-        } else if let Some(max_h) = opts.max_resolution_height {
+        } else {
+            let max_h = opts.max_resolution_height.unwrap_or(1080);
+            // Prefer H.264 (`avc1`) first so HLS (`proto:m3u8`) selects clean H.264 (`itag=270`/`232`)
+            // instead of YouTube's VP9-in-HLS (`itag=616`/`614`), which triggers FFmpeg `vp9: Invalid frame marker`
+            // / `Profile 4 is not yet supported` corruption and stalls on seek in MPV 0.36.
             cmd.arg(format!(
-                "--ytdl-format=bestvideo[height<=?{max_h}]+bestaudio/best/best[height<=?{max_h}]"
+                "--ytdl-format=bestvideo[height<=?{max_h}][vcodec^=avc1]+bestaudio/bestvideo[height<=?{max_h}]+bestaudio/best[height<=?{max_h}]/best"
             ));
         }
         // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
@@ -1007,6 +1027,10 @@ mod tests {
         assert!(args.contains(&"--start=15.0".to_string()));
         assert!(args.contains(&"--force-media-title=Playlist Track 1".to_string()));
         assert!(args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string()));
+        assert!(args.contains(&"--ytdl-format=bestvideo[height<=?1080][vcodec^=avc1]+bestaudio/bestvideo[height<=?1080]+bestaudio/best[height<=?1080]/best".to_string()));
+        assert!(args.contains(&"--cache-pause-wait=0.5".to_string()));
+        assert!(!args.contains(&"--demuxer-lavf-o-append=reconnect=1".to_string()));
+        assert!(!args.contains(&"--demuxer-lavf-o-append=http_persistent=0".to_string()));
         assert!(
             args.contains(&"--ytdl-raw-options-append=cookies-from-browser=firefox".to_string())
         );

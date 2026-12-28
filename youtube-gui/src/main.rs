@@ -294,7 +294,23 @@ impl eframe::App for YoutubeGuiApp {
         self.save_window_state();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        {
+            let host = lock_state(&self.state).pro.stage_host.clone();
+            #[cfg(target_os = "windows")]
+            {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(wh) = frame.window_handle() {
+                    if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                        host.set_parent_hwnd(h.hwnd.get());
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = frame;
+            host.set_last_canvas_rect(None);
+        }
+
         // Track window position, size, and maximized status for session restoration
         let (vp_pos, vp_size, vp_maximized, vp_minimized, close_requested) = ctx.input(|i| {
             let vp = i.viewport();
@@ -1255,6 +1271,26 @@ impl eframe::App for YoutubeGuiApp {
         }
 
         dispatch_pending_action(action, &self.state, &self.audio_tx, ctx);
+
+        // Synchronize embedded Win32 child video viewport position/visibility with the active frame
+        {
+            let s = lock_state(&self.state);
+            let host = s.pro.stage_host.clone();
+            let canvas_rect = host.last_canvas_rect();
+            let show_embedded = !vp_minimized
+                && !self.command_palette_open
+                && !self.shortcuts_modal_open
+                && s.pro.docked_theater_mode
+                && s.pro.mpv_is_docked
+                && s.player_state.is_video_active()
+                && matches!(
+                    &s.current_view,
+                    View::VideoDetails { video, .. }
+                        if s.player_state.matches_video(&video.id, &video.title)
+                );
+            drop(s);
+            host.sync_frame(ctx, show_embedded, canvas_rect);
+        }
     }
 }
 

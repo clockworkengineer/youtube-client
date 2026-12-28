@@ -77,6 +77,8 @@ pub fn render_details_view(
         distraction_free,
         parent_playlist,
         docked_theater,
+        mpv_is_docked,
+        stage_host,
     ) = {
         let s_lock = lock_state(state);
         let parent_pl = s_lock.view_history.iter().rev().find_map(|v| match v {
@@ -103,86 +105,133 @@ pub fn render_details_view(
             s_lock.distraction_free_mode,
             parent_pl,
             s_lock.pro.docked_theater_mode,
+            s_lock.pro.mpv_is_docked,
+            s_lock.pro.stage_host.clone(),
         )
     };
 
+    let mut active_stage_rect = None;
     if docked_theater {
         let is_playing_this =
             player_state.is_video_active() && player_state.matches_video(&video.id, &video.title);
-        let start = playback_progress
-            .as_ref()
-            .filter(|p| p.position_secs > 5.0)
-            .map(|p| p.position_secs);
-        let (_stage_rect, stage_act) = crate::embedded_mpv::render_docked_theater_stage(
+        let cur_or_saved = if is_playing_this && player_state.position_secs > 1.0 {
+            Some(player_state.position_secs)
+        } else {
+            playback_progress
+                .as_ref()
+                .filter(|p| p.position_secs > 5.0)
+                .map(|p| p.position_secs)
+        };
+        let (stage_rect, stage_act) = crate::embedded_mpv::render_docked_theater_stage(
             ui,
             ctx,
+            &stage_host,
             &video.id,
             dearrow_title.as_deref().unwrap_or(&video.title),
             is_playing_this,
-            start,
+            !player_state.playing,
+            mpv_is_docked,
+            cur_or_saved,
         );
+        if stage_rect.is_positive() {
+            active_stage_rect = Some(stage_rect);
+        }
         if let Some(a) = stage_act {
             action = Some(a);
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
     }
+    let make_stream_action = |start_secs: Option<f32>| -> PendingAction {
+        if let Some(rect) = active_stage_rect {
+            PendingAction::StreamVideoDocked {
+                video_id: video.id.clone(),
+                start_secs,
+                embed_wid: stage_host.recreate_embed_wid(ctx, rect),
+                geometry: crate::embedded_mpv::compute_theater_mpv_geometry(ctx, rect),
+            }
+        } else {
+            PendingAction::StreamVideo {
+                video_id: video.id.clone(),
+                start_secs,
+            }
+        }
+    };
 
-    ui.horizontal(|ui| {
-        let texture =
-            get_or_fetch_thumbnail(state, http_client, ctx, &video.id, &video.thumbnail_url);
-        ui.vertical(|ui| {
-            if let Some(tex) = &texture {
-                let img = egui::Image::from_texture(tex)
-                    .max_width(200.0)
-                    .max_height(150.0)
-                    .sense(egui::Sense::click());
-                let img_response = ui.add(img);
-                if img_response.clicked() {
-                    let start = playback_progress.as_ref().map(|p| p.position_secs);
-                    action = Some(PendingAction::StreamVideo {
-                        video_id: video.id.clone(),
-                        start_secs: start,
+    // Wrap entire details body in a vertical ScrollArea so controls & panels never overflow off-screen
+    egui::ScrollArea::vertical()
+        .id_source(("video_details_body_scroll", &video.id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let full_row_w = ui.available_width();
+            ui.horizontal(|ui| {
+                let right_col_w = if docked_theater {
+                    (full_row_w - 8.0).max(240.0)
+                } else {
+                    let texture = get_or_fetch_thumbnail(
+                        state,
+                        http_client,
+                        ctx,
+                        &video.id,
+                        &video.thumbnail_url,
+                    );
+                    ui.vertical(|ui| {
+                        if let Some(tex) = &texture {
+                            let img = egui::Image::from_texture(tex)
+                                .max_width(200.0)
+                                .max_height(150.0)
+                                .sense(egui::Sense::click());
+                            let img_response = ui.add(img);
+                            if img_response.clicked() {
+                                let start = playback_progress.as_ref().map(|p| p.position_secs);
+                                action = Some(PendingAction::StreamVideo {
+                                    video_id: video.id.clone(),
+                                    start_secs: start,
+                                });
+                            }
+                            if img_response.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                img_response
+                                    .on_hover_text("Click to stream video in external player");
+                            }
+                        } else {
+                            let (rect, _response) = ui
+                                .allocate_exact_size(egui::vec2(200.0, 150.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(rect, 4.0, egui::Color32::from_rgb(50, 53, 60));
+                        }
+
+                        if let Some(ref prog) = playback_progress {
+                            if prog.duration_secs > 0.0 && prog.position_secs > 2.0 {
+                                let pct =
+                                    (prog.position_secs / prog.duration_secs).clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(pct)
+                                        .desired_width(200.0)
+                                        .desired_height(4.0)
+                                        .fill(egui::Color32::from_rgb(255, 60, 60)),
+                                );
+                                let m = (prog.position_secs as u32) / 60;
+                                let s = (prog.position_secs as u32) % 60;
+                                let dur_m = (prog.duration_secs as u32) / 60;
+                                let dur_s = (prog.duration_secs as u32) % 60;
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "⏱ Watched: {m:02}:{s:02} / {dur_m:02}:{dur_s:02}"
+                                    ))
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(255, 120, 120)),
+                                );
+                            }
+                        }
                     });
-                }
-                if img_response.hovered() {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    img_response.on_hover_text("Click to stream video in external player");
-                }
-            } else {
-                let (rect, _response) =
-                    ui.allocate_exact_size(egui::vec2(200.0, 150.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 4.0, egui::Color32::from_rgb(50, 53, 60));
-            }
+                    ui.add_space(20.0);
+                    (full_row_w - 232.0).max(220.0)
+                };
 
-            if let Some(ref prog) = playback_progress {
-                if prog.duration_secs > 0.0 && prog.position_secs > 2.0 {
-                    let pct = (prog.position_secs / prog.duration_secs).clamp(0.0, 1.0);
-                    ui.add(
-                        egui::ProgressBar::new(pct)
-                            .desired_width(200.0)
-                            .desired_height(4.0)
-                            .fill(egui::Color32::from_rgb(255, 60, 60)),
-                    );
-                    let m = (prog.position_secs as u32) / 60;
-                    let s = (prog.position_secs as u32) % 60;
-                    let dur_m = (prog.duration_secs as u32) / 60;
-                    let dur_s = (prog.duration_secs as u32) % 60;
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "⏱ Watched: {m:02}:{s:02} / {dur_m:02}:{dur_s:02}"
-                        ))
-                        .size(11.0)
-                        .color(egui::Color32::from_rgb(255, 120, 120)),
-                    );
-                }
-            }
-        });
-
-        ui.add_space(20.0);
-
-        ui.vertical(|ui| {
-            let display_title = dearrow_title.as_deref().unwrap_or(&video.title);
+                ui.vertical(|ui| {
+                    // Explicit max width ensures `horizontal_wrapped` wraps action buttons cleanly inside the viewport!
+                    ui.set_max_width(right_col_w);
+                    let display_title = dearrow_title.as_deref().unwrap_or(&video.title);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new(display_title)
@@ -753,10 +802,7 @@ pub fn render_details_view(
                         )
                         .clicked()
                     {
-                        action = Some(PendingAction::StreamVideo {
-                            video_id: video.id.clone(),
-                            start_secs: Some(0.0),
-                        });
+                        action = Some(make_stream_action(Some(0.0)));
                     }
                 } else if let Some(prog) = &playback_progress {
                     if prog.position_secs > 5.0 {
@@ -772,10 +818,7 @@ pub fn render_details_view(
                             )
                             .clicked()
                         {
-                            action = Some(PendingAction::StreamVideo {
-                                video_id: video.id.clone(),
-                                start_secs: Some(prog.position_secs),
-                            });
+                            action = Some(make_stream_action(Some(prog.position_secs)));
                         }
                         if ui
                             .button(
@@ -784,10 +827,7 @@ pub fn render_details_view(
                             )
                             .clicked()
                         {
-                            action = Some(PendingAction::StreamVideo {
-                                video_id: video.id.clone(),
-                                start_secs: Some(0.0),
-                            });
+                            action = Some(make_stream_action(Some(0.0)));
                         }
                     } else if ui
                         .button(
@@ -797,10 +837,7 @@ pub fn render_details_view(
                         )
                         .clicked()
                     {
-                        action = Some(PendingAction::StreamVideo {
-                            video_id: video.id.clone(),
-                            start_secs: None,
-                        });
+                        action = Some(make_stream_action(None));
                     }
                 } else if ui
                     .button(
@@ -810,10 +847,7 @@ pub fn render_details_view(
                     )
                     .clicked()
                 {
-                    action = Some(PendingAction::StreamVideo {
-                        video_id: video.id.clone(),
-                        start_secs: None,
-                    });
+                    action = Some(make_stream_action(None));
                 }
 
                 if ui
@@ -1628,7 +1662,7 @@ pub fn render_details_view(
             .size(12.5)
             .color(egui::Color32::GRAY),
         );
-        return action;
+        return;
     }
 
     ui.heading("💬 Comments");
@@ -1689,9 +1723,7 @@ pub fn render_details_view(
             if items.is_empty() {
                 ui.label("No comments found on this video.");
             } else {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                ui.vertical(|ui| {
                         for comment in items.iter() {
                             ui.group(|ui| {
                                 ui.horizontal(|ui| {
@@ -1861,6 +1893,7 @@ pub fn render_details_view(
             }
         }
     }
+    });
 
     action
 }

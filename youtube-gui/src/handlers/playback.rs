@@ -244,9 +244,13 @@ pub fn handle_playback_action(
             ..
         } => {
             let pip_mode = matches!(action, PendingAction::StreamVideoPip { .. });
-            let docked_geom = match action {
-                PendingAction::StreamVideoDocked { geometry, .. } => geometry.clone(),
-                _ => None,
+            let (docked_wid, docked_geom) = match action {
+                PendingAction::StreamVideoDocked {
+                    embed_wid,
+                    geometry,
+                    ..
+                } => (*embed_wid, geometry.clone()),
+                _ => (None, None),
             };
             let is_docked = matches!(action, PendingAction::StreamVideoDocked { .. });
             let state_clone = state.clone();
@@ -261,6 +265,26 @@ pub fn handle_playback_action(
                 s.player_state.playback_generation =
                     s.player_state.playback_generation.wrapping_add(1);
                 s.pro.mpv_tracks.clear();
+                if pip_mode {
+                    s.pro.docked_theater_mode = false;
+                    s.pro.mpv_is_docked = false;
+                    s.pro.stage_host.destroy_child();
+                } else if is_docked {
+                    s.pro.docked_theater_mode = true;
+                    s.pro.mpv_is_docked = true;
+                    s.player_state.active_backend = ActiveBackend::ExternalMpv;
+                    s.player_state.is_external_mpv = true;
+                    s.player_state.mpv_audio_only = false;
+                    s.player_state.current_video_id = Some(vid.clone());
+                    if s.player_state.current_title.is_empty() {
+                        s.player_state.current_title = format!("Loading ({vid})...");
+                    }
+                    s.player_state.playing = true;
+                    s.player_state.buffering = true;
+                } else if s.pro.mpv_is_docked {
+                    s.pro.mpv_is_docked = false;
+                    s.pro.stage_host.destroy_child();
+                }
                 let ch_speed = match &s.current_view {
                     crate::types::View::ChannelVideos { channel_id, .. } => {
                         s.channel_speeds.get(channel_id).copied()
@@ -369,41 +393,49 @@ pub fn handle_playback_action(
                     browser_url.clone()
                 };
 
+                // Fetch SponsorBlock segments asynchronously so HTTP latency never delays MPV startup
                 if sb_enabled && cached_segments.is_none() {
-                    let http = youtube_client_lib::utils::default_http_client();
-                    let cat_refs: Option<Vec<&str>> = config
-                        .sponsorblock_categories
-                        .as_ref()
-                        .map(|v| v.iter().map(|s| s.as_str()).collect());
-                    let fetched = youtube_client_lib::sponsorblock::fetch_skip_segments(
-                        &http,
-                        &vid,
-                        cat_refs.as_deref(),
-                    )
-                    .await
-                    .unwrap_or_default();
-                    if !fetched.is_empty() {
-                        append_to_log(
-                            &log_file,
-                            "INFO",
-                            &format!(
-                                "SponsorBlock loaded {} skip segment(s) for {vid}",
-                                fetched.len()
-                            ),
-                        );
-                        let mut s = lock_state(&state_clone);
-                        s.sponsor_segments.insert(vid.clone(), fetched);
-                    }
+                    let sb_state = state_clone.clone();
+                    let sb_log = log_file.clone();
+                    let sb_vid = vid.clone();
+                    let sb_cats = config.sponsorblock_categories.clone();
+                    tokio::spawn(async move {
+                        let http = youtube_client_lib::utils::default_http_client();
+                        let cat_refs: Option<Vec<&str>> = sb_cats
+                            .as_ref()
+                            .map(|v| v.iter().map(|s| s.as_str()).collect());
+                        let fetched = youtube_client_lib::sponsorblock::fetch_skip_segments(
+                            &http,
+                            &sb_vid,
+                            cat_refs.as_deref(),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        if !fetched.is_empty() {
+                            append_to_log(
+                                &sb_log,
+                                "INFO",
+                                &format!(
+                                    "SponsorBlock loaded {} skip segment(s) for {sb_vid}",
+                                    fetched.len()
+                                ),
+                            );
+                            let mut s = lock_state(&sb_state);
+                            s.sponsor_segments.insert(sb_vid, fetched);
+                        }
+                    });
                 }
 
-                // Abort if Stop or a newer playback command was issued while awaiting SponsorBlock
+                // Abort if Stop or a newer playback command was issued
                 let (existing_pipe, vol, speed) = {
                     let s = lock_state(&state_clone);
                     if s.player_state.playback_generation != my_gen {
                         return;
                     }
-                    let pipe = if s.player_state.active_backend == ActiveBackend::ExternalMpv
+                    let pipe = if docked_wid.is_none()
+                        && s.player_state.active_backend == ActiveBackend::ExternalMpv
                         && !s.player_state.mpv_audio_only
+                        && s.pro.mpv_is_docked == is_docked
                     {
                         s.player_state.mpv_pipe_path.clone()
                     } else {
@@ -412,8 +444,8 @@ pub fn handle_playback_action(
                     (pipe, s.player_state.volume, s.player_state.playback_speed)
                 };
 
-                // Reuse existing live MPV window via single-connection batched IPC if already running!
-                if is_mpv && !pip_mode && !is_docked {
+                // Reuse existing live MPV instance via single-connection batched IPC when mode matches!
+                if is_mpv && !pip_mode {
                     if let Some(ref pipe) = existing_pipe {
                         let ipc = youtube_client_lib::MpvIpcClient::new(pipe.clone());
                         let vol_pct = (vol as f64 * 100.0).clamp(0.0, 100.0);
@@ -452,24 +484,22 @@ pub fn handle_playback_action(
                 }
 
                 // Close any stale/unresponsive external player process before launching a new window
-                let (old_pipe, old_child, has_more_in_queue) = {
+                let (old_pipe, old_child, prev_terminating, has_more_in_queue) = {
                     let mut s = lock_state(&state_clone);
                     if s.player_state.playback_generation != my_gen {
                         return;
                     }
                     let has_q = !s.queue.is_empty()
                         || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
-                    if pip_mode {
-                        (None, None, has_q)
-                    } else {
-                        (
-                            s.player_state.mpv_pipe_path.take(),
-                            s.player_state.external_child.take(),
-                            has_q,
-                        )
-                    }
+                    (
+                        s.player_state.mpv_pipe_path.take(),
+                        s.player_state.external_child.take(),
+                        s.player_state.terminating_child.take(),
+                        has_q,
+                    )
                 };
-                terminate_external_session(old_pipe, old_child, false);
+                terminate_external_session(old_pipe, old_child, true);
+                crate::playback_controller::wait_for_child_exit(prev_terminating);
 
                 let ipc_pipe = if is_mpv {
                     Some(youtube_client_lib::MpvIpcClient::generate_pipe_path(
@@ -493,12 +523,16 @@ pub fn handle_playback_action(
                         s.pro.stream_max_height,
                     )
                 };
+                let defer_seek_via_ipc =
+                    is_mpv && ipc_pipe.is_some() && target_uri.starts_with("http");
+                let cli_start = if defer_seek_via_ipc { None } else { start };
                 let mut play_opts = youtube_client_lib::player::PlayOptions::new()
-                    .with_start_secs(start)
+                    .with_start_secs(cli_start)
                     .with_title(Some(video_title.clone()))
                     .with_log_file(Some(log_file.clone()))
                     .with_pip_mode(pip_mode)
-                    .with_window_geometry(docked_geom, is_docked)
+                    .with_embed_wid(docked_wid)
+                    .with_window_geometry(docked_geom, is_docked && docked_wid.is_none())
                     .with_audio_dsp(loudnorm, silence_trim)
                     .with_max_resolution_height(max_res_h)
                     .with_play_and_exit(!is_mpv && has_more_in_queue)
@@ -520,6 +554,14 @@ pub fn handle_playback_action(
                             &format!("{e} Falling back to default browser."),
                         );
                         let mut s = lock_state(&state_clone);
+                        if s.player_state.playback_generation == my_gen {
+                            s.pro.mpv_is_docked = false;
+                            s.pro.stage_host.destroy_child();
+                            s.player_state.active_backend = ActiveBackend::None;
+                            s.player_state.is_external_mpv = false;
+                            s.player_state.playing = false;
+                            s.player_state.buffering = false;
+                        }
                         s.set_toast("Media player not found; opening in browser", true);
                         let _ = open::that(&browser_url);
                     }
@@ -534,6 +576,7 @@ pub fn handle_playback_action(
                                 s.player_state.active_backend = ActiveBackend::ExternalMpv;
                                 s.player_state.is_external_mpv = true;
                                 s.player_state.mpv_audio_only = false;
+                                s.pro.mpv_is_docked = is_docked;
                                 s.player_state.mpv_pipe_path = Some(pipe.clone());
                                 s.player_state.external_child = Some(child_arc.clone());
                                 s.player_state.current_title = video_title.clone();
@@ -542,7 +585,13 @@ pub fn handle_playback_action(
                                 s.player_state.buffering = false;
                                 s.player_state.position_secs = start.unwrap_or(0.0);
                                 s.player_state.duration_secs = known_dur as f32;
-                                s.player_state.pending_mpv_seek = None;
+                                s.player_state.pending_mpv_seek = if defer_seek_via_ipc {
+                                    start
+                                        .filter(|&sec| sec > 1.0)
+                                        .map(|sec| (vid.clone(), sec as f64))
+                                } else {
+                                    None
+                                };
                                 false
                             }
                         };
@@ -1310,18 +1359,57 @@ pub fn handle_playback_action(
             true
         }
         PendingAction::ToggleDockedTheater => {
-            let mut s = lock_state(state);
-            s.pro.docked_theater_mode = !s.pro.docked_theater_mode;
-            let on = s.pro.docked_theater_mode;
-            s.set_toast(
-                if on {
-                    "Docked Theater Stage enabled — launch video directly in the stage above."
-                } else {
-                    "Docked Theater Stage hidden."
-                },
-                false,
-            );
+            let should_stop_embedded = {
+                let mut s = lock_state(state);
+                s.pro.docked_theater_mode = !s.pro.docked_theater_mode;
+                let on = s.pro.docked_theater_mode;
+                s.set_toast(
+                    if on {
+                        "Docked Theater Stage opened — click Play to watch directly inside the stage."
+                    } else {
+                        "Docked Theater Stage closed."
+                    },
+                    false,
+                );
+                !on && s.pro.mpv_is_docked
+            };
+            if should_stop_embedded {
+                use crate::playback_controller::PlaybackController;
+                crate::playback_controller::HybridPlaybackController::new(
+                    state.clone(),
+                    audio_tx.clone(),
+                )
+                .stop();
+            }
             ctx.request_repaint();
+            true
+        }
+        PendingAction::UndockMpvToWindow {
+            video_id,
+            start_secs,
+        } => {
+            let resume_pos = {
+                let mut s = lock_state(state);
+                let live_pos = (s.player_state.current_video_id.as_deref()
+                    == Some(video_id.as_str())
+                    && s.player_state.position_secs > 1.0)
+                    .then_some(s.player_state.position_secs);
+                s.pro.mpv_is_docked = false;
+                s.pro.docked_theater_mode = false;
+                s.pro.stage_host.destroy_child();
+                s.set_toast("Popping video out into standalone MPV window...", false);
+                live_pos.or(*start_secs)
+            };
+            ctx.request_repaint();
+            handle_playback_action(
+                &PendingAction::StreamVideo {
+                    video_id: video_id.clone(),
+                    start_secs: resume_pos.filter(|&p| p > 1.0),
+                },
+                state,
+                audio_tx,
+                ctx,
+            );
             true
         }
         PendingAction::ToggleAudioLoudnorm | PendingAction::ToggleAudioSilenceTrim => {
@@ -1637,6 +1725,10 @@ fn handle_mpv_process_exit(
             s.player_state.active_backend = ActiveBackend::None;
             s.player_state.is_external_mpv = false;
             s.player_state.mpv_audio_only = false;
+            if s.pro.mpv_is_docked {
+                s.pro.mpv_is_docked = false;
+                s.pro.stage_host.destroy_child();
+            }
             s.player_state.mpv_pipe_path = None;
             s.player_state.external_child = None;
             s.player_state.playing = false;

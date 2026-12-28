@@ -54,6 +54,31 @@ pub fn terminate_external_session(
     }
 }
 
+/// Wait briefly for a previously stopped MPV child process to finish exiting (force-killing
+/// if still alive) so a rapid Stop -> Play cycle never overlaps two MPV instances.
+pub fn wait_for_child_exit(child_opt: Option<Arc<Mutex<std::process::Child>>>) {
+    let Some(child_arc) = child_opt else {
+        return;
+    };
+    for _ in 0..12 {
+        let exited = child_arc
+            .lock()
+            .ok()
+            .and_then(|mut c| c.try_wait().ok().flatten())
+            .is_some();
+        if exited {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Ok(mut c) = child_arc.lock() {
+        if c.try_wait().ok().flatten().is_none() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 /// Uniform transport control contract across Rodio and external MPV backends (LSP).
 pub trait PlaybackController: Send + Sync {
     fn toggle_pause(&self, ctx: &egui::Context);
@@ -107,12 +132,16 @@ impl HybridPlaybackController {
             s.player_state.active_backend = ActiveBackend::None;
             s.player_state.is_external_mpv = false;
             s.player_state.mpv_audio_only = false;
+            s.pro.mpv_is_docked = false;
+            s.pro.stage_host.destroy_child();
             s.player_state.playing = false;
             s.player_state.buffering = false;
-            (
-                s.player_state.mpv_pipe_path.take(),
-                s.player_state.external_child.take(),
-            )
+            let pipe = s.player_state.mpv_pipe_path.take();
+            let child = s.player_state.external_child.take();
+            if child.is_some() {
+                s.player_state.terminating_child = child.clone();
+            }
+            (pipe, child)
         };
         let _ = self.audio_tx.send(PlayerCommand::Stop);
         terminate_external_session(pipe_opt, child_opt, true);
@@ -178,16 +207,20 @@ impl PlaybackController for HybridPlaybackController {
             s.player_state.active_backend = ActiveBackend::None;
             s.player_state.is_external_mpv = false;
             s.player_state.mpv_audio_only = false;
+            s.pro.mpv_is_docked = false;
+            s.pro.stage_host.destroy_child();
             s.player_state.playing = false;
             s.player_state.buffering = false;
             s.player_state.current_title.clear();
             s.player_state.position_secs = 0.0;
             s.player_state.duration_secs = 0.0;
             s.player_state.ab_loop = None;
-            (
-                s.player_state.mpv_pipe_path.take(),
-                s.player_state.external_child.take(),
-            )
+            let pipe = s.player_state.mpv_pipe_path.take();
+            let child = s.player_state.external_child.take();
+            if child.is_some() {
+                s.player_state.terminating_child = child.clone();
+            }
+            (pipe, child)
         };
         let _ = self.audio_tx.send(PlayerCommand::Stop);
         terminate_external_session(pipe_opt, child_opt, false);

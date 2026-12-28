@@ -494,6 +494,19 @@ impl MpvIpcClient {
         )?;
         Ok(())
     }
+
+    /// Restore standard OS window borders and disable always-on-top pinning when undocking from Theater Stage.
+    pub fn undock_to_normal_window(&self) -> Result<()> {
+        let _ = self.send_commands_internal(
+            &[
+                &["set_property", "ontop", "no"],
+                &["set_property", "border", "yes"],
+                &["set_property", "keepaspect-window", "yes"],
+            ],
+            true,
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

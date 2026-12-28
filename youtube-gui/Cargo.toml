@@ -20,6 +20,7 @@ image = { workspace = true }
 open.workspace = true
 rodio.workspace = true
 tokio-util.workspace = true
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

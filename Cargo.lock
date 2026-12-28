@@ -5905,6 +5905,7 @@ dependencies = [
  "egui",
  "image",
  "open",
+ "raw-window-handle 0.6.2",
  "reqwest",
  "rodio",
  "serde",

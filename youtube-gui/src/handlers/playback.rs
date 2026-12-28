@@ -1666,9 +1666,9 @@ fn diagnose_recent_mpv_log_error(log_file: &std::path::Path) -> Option<&'static 
     let len = file.metadata().ok()?.len();
     let tail_offset = len.saturating_sub(3072);
     let _ = file.seek(SeekFrom::Start(tail_offset));
-    let mut buf = String::new();
-    let _ = file.take(3072).read_to_string(&mut buf);
-    let lower = buf.to_lowercase();
+    let mut bytes = Vec::with_capacity(3072);
+    let _ = file.take(3072).read_to_end(&mut bytes);
+    let lower = String::from_utf8_lossy(&bytes).to_lowercase();
     if lower.contains("failed to decrypt with dpapi")
         || lower.contains("could not copy chrome cookie database")
     {
@@ -1706,14 +1706,29 @@ fn handle_mpv_process_exit(
         None
     };
     let mut dispatch_next = false;
+    let mut fallback_browser_url: Option<String> = None;
     {
         let mut s = lock_state(state);
         if s.player_state.mpv_pipe_path.as_deref() == Some(pipe_path) {
             let pos = s.player_state.position_secs;
             let dur = s.player_state.duration_secs;
             let reached_end = dur > 0.0 && pos >= dur - 8.0;
+            let failed_vid = s.player_state.current_video_id.clone();
+            let pending_seek_secs = s
+                .player_state
+                .pending_mpv_seek
+                .as_ref()
+                .filter(|(v, _)| failed_vid.as_deref() == Some(v.as_str()))
+                .map(|(_, sec)| *sec as f32);
+            let playing_from_queue = failed_vid
+                .as_deref()
+                .is_some_and(|vid| s.queue.current().is_some_and(|q| q.video_id == vid));
             let has_next =
                 !s.queue.is_empty() || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
+            let is_bot_or_cookie_err = log_diagnosis.is_some_and(|why| {
+                let l = why.to_lowercase();
+                l.contains("bot") || l.contains("cookie")
+            });
             let failed_title = if s.player_state.current_title.is_empty() {
                 "video".to_string()
             } else {
@@ -1738,7 +1753,7 @@ fn handle_mpv_process_exit(
             s.player_state.duration_secs = 0.0;
             s.player_state.pending_mpv_seek = None;
 
-            if reached_end && has_next {
+            if reached_end && has_next && playing_from_queue {
                 s.player_state.mpv_stream_failures = 0;
                 dispatch_next = true;
             } else if exited_with_error {
@@ -1746,7 +1761,11 @@ fn handle_mpv_process_exit(
                 let reason_suffix = log_diagnosis
                     .map(|why| format!(" ({why})"))
                     .unwrap_or_default();
-                if has_next && s.player_state.mpv_stream_failures < 3 {
+                if playing_from_queue
+                    && has_next
+                    && !is_bot_or_cookie_err
+                    && s.player_state.mpv_stream_failures < 3
+                {
                     append_to_log(
                         &log_file,
                         "WARN",
@@ -1770,18 +1789,66 @@ fn handle_mpv_process_exit(
                             "MPV failed to open stream '{failed_title}' (status: {exit_status:?}){reason_suffix}"
                         ),
                     );
-                    let fallback_hint = log_diagnosis
-                        .map(|why| format!(": {why}"))
-                        .unwrap_or_else(|| " (check youtube-client.log)".to_string());
-                    s.set_toast(
-                        format!("MPV failed to play '{failed_title}'{fallback_hint}"),
-                        true,
-                    );
+                    if is_bot_or_cookie_err {
+                        if let Some(ref vid) = failed_vid {
+                            if youtube_client_lib::utils::is_valid_video_id(vid) {
+                                let resume_t = pending_seek_secs.unwrap_or(pos);
+                                let url = if resume_t > 1.0 {
+                                    format!(
+                                        "https://www.youtube.com/watch?v={vid}&t={resume_t:.0}s"
+                                    )
+                                } else {
+                                    format!("https://www.youtube.com/watch?v={vid}")
+                                };
+                                append_to_log(
+                                    &log_file,
+                                    "INFO",
+                                    &format!(
+                                        "Falling back to default browser after YouTube bot-check: {url}"
+                                    ),
+                                );
+                                fallback_browser_url = Some(url);
+                            }
+                        }
+                        if fallback_browser_url.is_some() {
+                            s.set_toast(
+                                format!(
+                                    "YouTube bot-check blocked MPV — opened '{failed_title}' in your browser (add cookies.txt in Settings to play in MPV)."
+                                ),
+                                true,
+                            );
+                        } else {
+                            s.set_toast(
+                                format!(
+                                    "YouTube bot-check blocked '{failed_title}' — configure browser cookies in Settings."
+                                ),
+                                true,
+                            );
+                        }
+                    } else {
+                        let fallback_hint = log_diagnosis
+                            .map(|why| format!(": {why}"))
+                            .unwrap_or_else(|| " (check youtube-client.log)".to_string());
+                        s.set_toast(
+                            format!("MPV failed to play '{failed_title}'{fallback_hint}"),
+                            true,
+                        );
+                    }
                 }
             } else {
                 s.player_state.mpv_stream_failures = 0;
             }
             ctx.request_repaint();
+        }
+    }
+    if let Some(url) = fallback_browser_url {
+        #[cfg(not(test))]
+        {
+            let _ = open::that(&url);
+        }
+        #[cfg(test)]
+        {
+            let _ = url;
         }
     }
     if dispatch_next {
@@ -1963,8 +2030,11 @@ fn spawn_mpv_ipc_sync_loop(
                             eof_dispatched = false;
                         }
 
+                        let playing_from_queue =
+                            s.queue.current().is_some_and(|q| q.video_id == active_vid);
                         if eof
                             && !eof_dispatched
+                            && playing_from_queue
                             && (!s.queue.is_empty()
                                 || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off)
                         {
@@ -2150,11 +2220,14 @@ mod tests {
 
         {
             let mut s = lock_state(&state);
-            s.player_state.is_external_mpv = true;
-            s.player_state.mpv_pipe_path = Some("pipe-1".into());
-            s.player_state.current_title = "Broken Video 1".into();
-            s.player_state.current_video_id = Some("CsioM3GaAAY".into());
-            s.player_state.playing = true;
+            s.queue.push_back(youtube_client_lib::QueueItem {
+                video_id: "CsioM3GaAAY".into(),
+                title: "Broken Video 1".into(),
+                channel_title: "Chan".into(),
+                thumbnail_url: String::new(),
+                is_audio: false,
+                local_path: None,
+            });
             s.queue.push_back(youtube_client_lib::QueueItem {
                 video_id: "b_YHE4Sx-08".into(),
                 title: "Next Track".into(),
@@ -2163,9 +2236,15 @@ mod tests {
                 is_audio: true,
                 local_path: Some(dummy_mp3.clone()),
             });
+            let _ = s.queue.pop_next(); // sets queue.current() to CsioM3GaAAY
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some("pipe-1".into());
+            s.player_state.current_title = "Broken Video 1".into();
+            s.player_state.current_video_id = Some("CsioM3GaAAY".into());
+            s.player_state.playing = true;
         }
 
-        // Non-zero exit code (e.g. MPV exit=2 on load error) advances the queue
+        // Non-zero exit code on a playlist track advances to the next track in the queue
         handle_mpv_process_exit(
             &state,
             &audio_tx,
@@ -2180,6 +2259,32 @@ mod tests {
             audio_rx.try_recv(),
             Ok(PlayerCommand::Play { .. })
         ));
+
+        // Standalone video (NOT queue.current()) must NEVER hijack playback by jumping to a leftover playlist item
+        {
+            let mut s = lock_state(&state);
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some("pipe-standalone".into());
+            s.player_state.current_title = "Standalone Video".into();
+            s.player_state.current_video_id = Some("cbLWZzLTRjY".into());
+            s.queue.push_back(youtube_client_lib::QueueItem {
+                video_id: "Im6wqgSjV74".into(),
+                title: "Leftover Playlist Track".into(),
+                channel_title: "Chan".into(),
+                thumbnail_url: String::new(),
+                is_audio: true,
+                local_path: Some(dummy_mp3.clone()),
+            });
+        }
+        handle_mpv_process_exit(
+            &state,
+            &audio_tx,
+            &ctx,
+            "pipe-standalone",
+            Some(exit_status_with_code(2)),
+        );
+        assert_eq!(lock_state(&state).queue.len(), 1);
+        assert!(audio_rx.try_recv().is_err());
 
         // Clean exit code 0 mid-video (user closed MPV window) does NOT advance the queue
         {
@@ -2206,7 +2311,39 @@ mod tests {
             Some(exit_status_with_code(0)),
         );
         assert_eq!(lock_state(&state).player_state.mpv_stream_failures, 0);
-        assert_eq!(lock_state(&state).queue.len(), 1);
+        assert_eq!(lock_state(&state).queue.len(), 2);
+        assert!(audio_rx.try_recv().is_err());
+
+        // Bot-check error (with UTF-8 curly apostrophe) stops cleanly and falls back to browser instead of skipping
+        {
+            let mut s = lock_state(&state);
+            std::fs::write(
+                &s.log_file,
+                "[ytdl_hook] ERROR: [youtube] rtFyKlbXAdE: Sign in to confirm you\u{2019}re not a bot.\n",
+            )
+            .unwrap();
+            s.player_state.is_external_mpv = true;
+            s.player_state.mpv_pipe_path = Some("pipe-bot".into());
+            s.player_state.current_title = "Bot Checked Video".into();
+            s.player_state.current_video_id = Some("rtFyKlbXAdE".into());
+            s.player_state.pending_mpv_seek = Some(("rtFyKlbXAdE".into(), 42.0));
+        }
+        handle_mpv_process_exit(
+            &state,
+            &audio_tx,
+            &ctx,
+            "pipe-bot",
+            Some(exit_status_with_code(2)),
+        );
+        let toast_msg = lock_state(&state)
+            .toast
+            .as_ref()
+            .map(|(m, _, _)| m.clone())
+            .unwrap_or_default();
+        assert!(
+            toast_msg.contains("opened 'Bot Checked Video' in your browser"),
+            "Expected browser fallback toast, got: {toast_msg}"
+        );
         assert!(audio_rx.try_recv().is_err());
     }
 

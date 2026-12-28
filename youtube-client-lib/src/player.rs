@@ -418,8 +418,10 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
             ));
         }
         // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
-        // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs.
+        // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs,
+        // and force IPv4 so MPV 0.36's mbedTLS avoids IPv6 `mbedtls_ssl_handshake -0x7280` resets.
         cmd.arg("--ytdl-raw-options-append=format-sort=proto:m3u8");
+        cmd.arg("--ytdl-raw-options-append=force-ipv4=");
         if let Some(ref cf) = opts.cookies_file {
             cmd.arg(format!(
                 "--ytdl-raw-options-append=cookies={}",
@@ -1027,6 +1029,7 @@ mod tests {
         assert!(args.contains(&"--start=15.0".to_string()));
         assert!(args.contains(&"--force-media-title=Playlist Track 1".to_string()));
         assert!(args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string()));
+        assert!(args.contains(&"--ytdl-raw-options-append=force-ipv4=".to_string()));
         assert!(args.contains(&"--ytdl-format=bestvideo[height<=?1080][vcodec^=avc1]+bestaudio/bestvideo[height<=?1080]+bestaudio/best[height<=?1080]/best".to_string()));
         assert!(args.contains(&"--cache-pause-wait=0.5".to_string()));
         assert!(!args.contains(&"--demuxer-lavf-o-append=reconnect=1".to_string()));

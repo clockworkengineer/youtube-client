@@ -135,26 +135,47 @@ sequenceDiagram
 
 ---
 
-## 5. Configuring Cookies & Bypassing Bot Verification
+## 5. Configuring Cookies & Handling YouTube Bot Verification
 
-YouTube periodically enforces server-side stream protection causing unauthenticated `yt-dlp` requests to hit `HTTP 403 Forbidden` or *"Sign in to confirm you’re not a bot"*.
+### Why This Happens Even When Playing With MPV
+MPV cannot natively parse `https://www.youtube.com/watch?v=...` URLs. When MPV launches a YouTube link, its built-in `ytdl_hook` runs **`yt-dlp`** behind the scenes to resolve the raw stream URLs. YouTube periodically enforces server-side bot protection on unauthenticated `yt-dlp` requests (especially after a burst of streams, on VPN/shared IPs, or for age-restricted videos), returning `HTTP 403 Forbidden` or *"Sign in to confirm you’re not a bot"*.
 
-### Solution 1: Update `yt-dlp`
-```bash
-yt-dlp -U
-```
+> [!NOTE]
+> **Windows Chrome / Edge / Brave Limitation (DPAPI App-Bound Encryption):**
+> On Windows, Chrome, Edge, and Brave lock and DPAPI-encrypt their live cookie databases, causing `yt-dlp --cookies-from-browser chrome|edge|brave` to fail with `ERROR: Failed to decrypt with DPAPI`. Use **Solution 1 (`cookies.txt`)** or **Firefox** on Windows.
 
-### Solution 2: Browser Cookie Extraction (Recommended)
-Select your browser in the **`⚙ Settings`** view (`Alt+6`) in `youtube-gui` or define `"cookies_from_browser"` in `config.json`:
+### Solution 1: Export `cookies.txt` + Automated Setup Script (Recommended on Windows for Chrome / Edge / Brave)
+1. In Chrome, Edge, or Brave, install the **[Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)** extension (click **Add to Chrome / Brave** → **Add extension**).
+2. Open **[youtube.com](https://www.youtube.com)** while signed in to your YouTube account.
+3. Click the **Extensions** icon (puzzle piece) in your browser toolbar → **Get cookies.txt LOCALLY** → **Export** to save `www.youtube.com_cookies.txt` into your `Downloads` folder.
+4. Configure `youtube-client` using **either** method:
+   - **Automated PowerShell Script (`scripts/setup-cookies.ps1`):**
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\scripts\setup-cookies.ps1
+     # Or pass an explicit file path:
+     powershell -ExecutionPolicy Bypass -File .\scripts\setup-cookies.ps1 -CookiesPath "C:\path\to\www.youtube.com_cookies.txt"
+     ```
+     The script locates the newest `*cookie*.txt` in `Downloads`, copies it to `%APPDATA%\youtube-client\cookies.txt`, updates `%APPDATA%\youtube-client\config.json` (`cookies_file`), clears `cookies_from_browser`, and verifies extraction with `yt-dlp --simulate`.
+   - **GUI Settings:** Open **`⚙ Settings`** (`Alt+6`) → **🍪 YouTube Cookie Authentication** → click **📁 Browse...** next to **Cookies.txt File Path**, select the exported file, and click **💾 Save Settings** (then click **🩺 Test Stream Auth** to verify).
+
+### Solution 2: Direct Browser Cookie Extraction (Firefox on Windows; All Browsers on macOS / Linux)
+Firefox does not use Windows DPAPI App-Bound Encryption. Sign into YouTube in Firefox, then select **`firefox`** in **`⚙ Settings`** (`Alt+6`) or set `"cookies_from_browser"` in `config.json`:
 ```json
 {
   "cookies_from_browser": "firefox"
 }
 ```
-Supported values: `chrome`, `firefox`, `edge`, `brave`, `opera`, `vivaldi`. Both `PlayerRegistry` and `download_video_with_options` automatically forward `--cookies-from-browser` to `yt-dlp` and `mpv`.
+Supported values: `firefox` (recommended on Windows), `chrome`, `edge`, `brave`, `opera`, `vivaldi`. Both `PlayerRegistry` and `download_video_with_options` automatically forward cookies to `yt-dlp` and `mpv`.
 
-### Solution 3: Watch in Browser Fallback
-Click **"🌐 Watch in Browser"** on any video details page to open the stream in your default web browser.
+### Solution 3: Update `yt-dlp`
+```bash
+yt-dlp -U
+```
+Or use **🔄 Update yt-dlp** / **⬇ Install Portable yt-dlp** in `youtube-gui` **`⚙ Settings`**.
+
+### Solution 4: Automatic & Manual Browser Fallback
+- If YouTube blocks MPV with a bot-check or Windows DPAPI error while no valid cookies are configured, `youtube-gui` automatically opens the video (preserving your `&t=<secs>s` resume timestamp) in your default signed-in web browser and shows a toast pointing you to `cookies.txt` in Settings.
+- You can also click **"🌐 Watch in Browser"** on any video details page at any time.
 
 ---
 

@@ -93,8 +93,8 @@ Configuration files (`config.json` or `private_config.json`) map directly to [`C
 | `player_path` | `Option<String>` | No | Auto-detect | Absolute path or binary name of preferred external media player (`mpv`, `vlc`, custom executable). |
 | `downloads_dir` | `Option<String>` | No | `./downloads` | Default destination folder for downloaded video and audio files. |
 | `log_file` | `Option<String>` | No | `youtube-client.log` | Destination path for client logs, `yt-dlp` progress, and `ffmpeg` traces. |
-| `cookies_file` | `Option<String>` | No | `None` | Path to Netscape-format `cookies.txt` file for authenticated stream extraction. |
-| `cookies_from_browser` | `Option<String>` | No | `None` | Browser name to extract cookies from (`chrome`, `firefox`, `edge`, `brave`, `opera`, `vivaldi`). |
+| `cookies_file` | `Option<String>` | No | `None` | Path to Netscape-format `cookies.txt` file for authenticated stream extraction (recommended on Windows for Chrome/Edge/Brave; automate with `scripts/setup-cookies.ps1`). |
+| `cookies_from_browser` | `Option<String>` | No | `None` | Browser name to extract cookies from (`firefox`, `chrome`, `edge`, `brave`, `opera`, `vivaldi`). On Windows, use `firefox` or `cookies_file` because Chromium browsers DPAPI-encrypt their live cookie DBs. |
 | `volume` | `Option<f32>` | No | `1.0` | Persistent audio dock volume level (`0.0` muted to `1.0` max). |
 | `preferred_resolution` | `Option<String>` | No | `"best"` | Default target video download resolution (`"best"`, `"2160p"`, `"1440p"`, `"1080p"`, `"720p"`, `"480p"`, `"360p"`). |
 | `preferred_audio_bitrate` | `Option<String>` | No | `"best"` | Default target MP3 audio bitrate in kbps (`"best"`, `"320"`, `"256"`, `"192"`, `"128"`). |

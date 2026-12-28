@@ -191,7 +191,7 @@ Configure all persistent application settings (`Ctrl+S` to save immediately):
 * **Preferred Media Player:** Auto-Detect, MPV, VLC, or custom binary path.
 * **Default Download Quality:** Set default **Preferred Video Resolution** (`best`, `2160p`..`360p`) and **Preferred Audio Bitrate** (`best`, `320`..`128` kbps).
 * **SponsorBlock Configuration:** Enable/disable automatic SponsorBlock segment skipping and toggle individual categories (`sponsor`, `selfpromo`, `interaction`, `intro`, `outro`).
-* **Downloads Directory & Cookies:** Native folder picker for `downloads_dir` and browser selector (`firefox`, `chrome`, `edge`, `brave`) for `--cookies-from-browser`.
+* **Downloads Directory & Cookies:** Native folder picker for `downloads_dir`, browser cookie selector (`firefox`, `chrome`, `edge`, `brave`), and **`Cookies.txt File Path`** picker. On Windows, Chrome/Edge/Brave lock and DPAPI-encrypt their live cookie databases — export a Netscape `cookies.txt` file (or run `powershell -ExecutionPolicy Bypass -File .\scripts\setup-cookies.ps1`) or use Firefox cookies (see [Video Playback Guide](VIDEO_PLAYBACK.md#5-configuring-cookies--handling-youtube-bot-verification)).
 * **API Quota Budget Gauge:** Visual progress bar (`Used: X / 10,000 units`) with manual reset safeguard.
 * **Subscriptions Backup:** One-click **`📤 Export OPML`** and **`📥 Import Subscriptions (OPML/CSV/JSON)`** (see [Backup & Migration Guide](BACKUP_AND_MIGRATION.md)).
 * **Account Disconnection:** Two-step confirmed **`🚪 Sign Out & Disconnect Account`**.

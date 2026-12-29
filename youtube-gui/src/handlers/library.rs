@@ -227,6 +227,7 @@ pub fn handle_library_action(
                 s_lock.playlists.clone()
             };
             spawn_fetch_comments(state.clone(), ctx.clone(), video.clone());
+            crate::actions::spawn_prefetch_stream_urls(state.clone(), video.id.clone());
             if cache.is_none() {
                 spawn_fetch_playlists(state.clone(), ctx.clone());
             }
@@ -246,6 +247,7 @@ pub fn handle_library_action(
                 s_lock.playlists.clone()
             };
             spawn_fetch_comments(state.clone(), ctx.clone(), video.clone());
+            crate::actions::spawn_prefetch_stream_urls(state.clone(), video.id.clone());
             if cache.is_none() {
                 spawn_fetch_playlists(state.clone(), ctx.clone());
             }

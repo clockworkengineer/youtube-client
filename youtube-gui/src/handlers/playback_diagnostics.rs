@@ -106,6 +106,9 @@ pub(crate) fn handle_mpv_process_exit(
                 s.player_state.mpv_stream_failures = 0;
                 dispatch_next = true;
             } else if exited_with_error {
+                if let Some(ref vid) = failed_vid {
+                    s.pro.resolved_streams.retain(|(k_vid, _), _| k_vid != vid);
+                }
                 s.player_state.mpv_stream_failures += 1;
                 let reason_suffix = log_diagnosis
                     .map(|why| format!(" ({why})"))

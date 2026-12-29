@@ -48,6 +48,10 @@ pub struct PlayOptions {
     pub window_geometry: Option<String>,
     /// Launch borderless always-on-top window (for docked theater stage overlay).
     pub borderless_ontop: bool,
+    /// Optional pre-resolved direct audio stream URL passed via MPV `--audio-file=<url>`.
+    pub audio_file: Option<String>,
+    /// Skip MPV's `ytdl_hook` (`--ytdl=no`) when passing a pre-resolved direct stream URL.
+    pub disable_ytdl: bool,
 }
 
 impl PlayOptions {
@@ -151,6 +155,85 @@ impl PlayOptions {
         self.borderless_ontop = borderless_ontop;
         self
     }
+
+    /// Attach a pre-resolved direct audio stream URL (`--audio-file=...`).
+    pub fn with_direct_audio_file(mut self, audio_file: Option<String>) -> Self {
+        self.audio_file = audio_file;
+        self
+    }
+
+    /// Disable MPV's `ytdl_hook` (`--ytdl=no`) when passing pre-resolved direct stream URLs.
+    pub fn with_disable_ytdl(mut self, disable_ytdl: bool) -> Self {
+        self.disable_ytdl = disable_ytdl;
+        self
+    }
+}
+
+/// Pre-resolved direct stream URLs returned by `yt-dlp -g` for instant (`--ytdl=no`) MPV startup.
+#[derive(Clone, Debug)]
+pub struct ResolvedStreamUrls {
+    pub video_url: String,
+    pub audio_url: Option<String>,
+    pub resolved_at: std::time::Instant,
+}
+
+impl ResolvedStreamUrls {
+    /// YouTube direct stream URLs remain valid for ~6 hours; treat cache entries as fresh for 90 minutes.
+    pub fn is_fresh(&self) -> bool {
+        self.resolved_at.elapsed() < std::time::Duration::from_secs(90 * 60)
+    }
+}
+
+/// Resolve direct `(video_url, audio_url)` via `yt-dlp --no-playlist -g` in the background so
+/// subsequent MPV launches bypass `ytdl_hook` and start in ~2-3s instead of ~15s.
+pub async fn resolve_direct_stream_urls(
+    video_id: &str,
+    max_height: u32,
+    cookies_file: Option<&Path>,
+    cookies_from_browser: Option<&str>,
+) -> Result<ResolvedStreamUrls, String> {
+    if !crate::utils::is_valid_video_id(video_id) {
+        return Err(format!("Invalid video ID: {video_id}"));
+    }
+    let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
+    let fmt = format!(
+        "bestvideo[height<=?{max_height}][vcodec^=avc1]+bestaudio/bestvideo[height<=?{max_height}]+bestaudio/best[height<=?{max_height}]/best"
+    );
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let mut cmd = crate::utils::hidden_tokio_command(&ytdlp_bin);
+    cmd.arg("--no-playlist")
+        .arg("--no-warnings")
+        .arg("--force-ipv4")
+        .arg("-f")
+        .arg(&fmt)
+        .arg("-S")
+        .arg("proto:m3u8")
+        .arg("-g");
+    crate::utils::append_tokio_ytdlp_cookie_args(&mut cmd, cookies_file, cookies_from_browser);
+    cmd.arg("--").arg(&url);
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run yt-dlp prefetch: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("yt-dlp prefetch failed: {stderr}"));
+    }
+    let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| l.starts_with("http://") || l.starts_with("https://"))
+        .collect();
+    let Some(video_url) = lines.first().cloned() else {
+        return Err("yt-dlp prefetch returned no playable URLs".to_string());
+    };
+    let audio_url = lines.get(1).cloned();
+    Ok(ResolvedStreamUrls {
+        video_url,
+        audio_url,
+        resolved_at: std::time::Instant::now(),
+    })
 }
 
 /// Configure child process logging and window suppression flags.
@@ -393,40 +476,49 @@ fn apply_mpv_args(cmd: &mut Command, target: &OsStr, opts: &PlayOptions) {
         // `http_persistent=0` triggers Google CDN TLS handshake resets (-0x7280).
         cmd.arg("--cache-pause-wait=0.5");
 
-        let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
-        if ytdlp_bin.is_file() {
-            cmd.arg(format!(
-                "--script-opts-append=ytdl_hook-ytdl_path={}",
-                ytdlp_bin.display()
-            ));
-        }
-
-        if opts.audio_only {
-            cmd.arg("--ytdl-format=bestaudio/best");
+        if opts.disable_ytdl {
+            // Direct pre-resolved stream URL: bypass ytdl_hook completely for ~3s startup!
+            cmd.arg("--ytdl=no");
+            if let Some(ref af) = opts.audio_file {
+                cmd.arg(format!("--audio-file={af}"));
+            }
         } else {
-            let max_h = opts.max_resolution_height.unwrap_or(1080);
-            // Prefer H.264 (`avc1`) first so HLS (`proto:m3u8`) selects clean H.264 (`itag=270`/`232`)
-            // instead of YouTube's VP9-in-HLS (`itag=616`/`614`), which triggers FFmpeg `vp9: Invalid frame marker`
-            // / `Profile 4 is not yet supported` corruption and stalls on seek in MPV 0.36.
-            cmd.arg(format!(
-                "--ytdl-format=bestvideo[height<=?{max_h}][vcodec^=avc1]+bestaudio/bestvideo[height<=?{max_h}]+bestaudio/best[height<=?{max_h}]/best"
-            ));
-        }
-        // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
-        // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs,
-        // and force IPv4 so MPV 0.36's mbedTLS avoids IPv6 `mbedtls_ssl_handshake -0x7280` resets.
-        cmd.arg("--ytdl-raw-options-append=format-sort=proto:m3u8");
-        cmd.arg("--ytdl-raw-options-append=force-ipv4=");
-        if let Some(ref cf) = opts.cookies_file {
-            cmd.arg(format!(
-                "--ytdl-raw-options-append=cookies={}",
-                cf.display()
-            ));
-        }
-        if let Some(ref cb) = opts.cookies_from_browser {
-            cmd.arg(format!(
-                "--ytdl-raw-options-append=cookies-from-browser={cb}"
-            ));
+            let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
+            if ytdlp_bin.is_file() {
+                cmd.arg(format!(
+                    "--script-opts-append=ytdl_hook-ytdl_path={}",
+                    ytdlp_bin.display()
+                ));
+            }
+
+            if opts.audio_only {
+                cmd.arg("--ytdl-format=bestaudio/best");
+            } else {
+                let max_h = opts.max_resolution_height.unwrap_or(1080);
+                // Prefer H.264 (`avc1`) first so HLS (`proto:m3u8`) selects clean H.264 (`itag=270`/`232`)
+                // instead of YouTube's VP9-in-HLS (`itag=616`/`614`), which triggers FFmpeg `vp9: Invalid frame marker`
+                // / `Profile 4 is not yet supported` corruption and stalls on seek in MPV 0.36.
+                cmd.arg(format!(
+                    "--ytdl-format=bestvideo[height<=?{max_h}][vcodec^=avc1]+bestaudio/bestvideo[height<=?{max_h}]+bestaudio/best[height<=?{max_h}]/best"
+                ));
+            }
+            // Prefer HLS (m3u8) streams when available so MPV's top-level HTTP User-Agent
+            // matches YouTube's stream URLs instead of hitting HTTP 403 on TVHTML5/ANDROID_VR DASH URLs,
+            // skip playlist expansion, and force IPv4 so MPV 0.36's mbedTLS avoids IPv6 -0x7280 resets.
+            cmd.arg("--ytdl-raw-options-append=no-playlist=");
+            cmd.arg("--ytdl-raw-options-append=format-sort=proto:m3u8");
+            cmd.arg("--ytdl-raw-options-append=force-ipv4=");
+            if let Some(ref cf) = opts.cookies_file {
+                cmd.arg(format!(
+                    "--ytdl-raw-options-append=cookies={}",
+                    cf.display()
+                ));
+            }
+            if let Some(ref cb) = opts.cookies_from_browser {
+                cmd.arg(format!(
+                    "--ytdl-raw-options-append=cookies-from-browser={cb}"
+                ));
+            }
         }
     }
 }
@@ -1043,6 +1135,29 @@ mod tests {
         assert!(local_args.contains(&"--save-position-on-quit".to_string()));
         assert!(
             !local_args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string())
+        );
+
+        // Pre-resolved direct stream URL bypasses ytdl_hook with --ytdl=no and --audio-file=...
+        let direct_opts = PlayOptions::new()
+            .with_disable_ytdl(true)
+            .with_direct_audio_file(Some("https://rr1.googlevideo.com/audio.m3u8".to_string()));
+        let mut direct_cmd = Command::new("mpv");
+        apply_mpv_args(
+            &mut direct_cmd,
+            OsStr::new("https://rr1.googlevideo.com/video.m3u8"),
+            &direct_opts,
+        );
+        let direct_args: Vec<String> = direct_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(direct_args.contains(&"--ytdl=no".to_string()));
+        assert!(
+            direct_args
+                .contains(&"--audio-file=https://rr1.googlevideo.com/audio.m3u8".to_string())
+        );
+        assert!(
+            !direct_args.contains(&"--ytdl-raw-options-append=format-sort=proto:m3u8".to_string())
         );
     }
 }

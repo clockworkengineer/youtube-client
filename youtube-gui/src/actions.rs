@@ -1953,3 +1953,63 @@ pub fn spawn_download_clip(
         ctx.request_repaint();
     });
 }
+
+/// Silently pre-resolve direct `(video_url, audio_url)` via `yt-dlp -g` in the background
+/// so pressing Play, replaying after Stop, popping out, or advancing a playlist starts MPV
+/// in ~2-3s (`--ytdl=no`) instead of waiting ~15s for `ytdl_hook`.
+pub fn spawn_prefetch_stream_urls(state: Arc<Mutex<AppState>>, video_id: String) {
+    if !youtube_client_lib::utils::is_valid_video_id(&video_id) {
+        return;
+    }
+    let key = {
+        let mut s = lock_state(&state);
+        if s.mock_backend.is_some() {
+            return;
+        }
+        let max_h = s.pro.stream_max_height.unwrap_or(1080);
+        let k = (video_id.clone(), max_h);
+        if s.pro
+            .resolved_streams
+            .get(&k)
+            .is_some_and(|cached| cached.is_fresh())
+        {
+            return;
+        }
+        if !s.pro.prefetching_streams.insert(k.clone()) {
+            return;
+        }
+        k
+    };
+
+    tokio::spawn(async move {
+        let cf = youtube_client_lib::config::resolve_cookies_file(None);
+        let cb = if cf.is_none() {
+            youtube_client_lib::config::resolve_cookies_from_browser(None)
+        } else {
+            None
+        };
+        let res = youtube_client_lib::player::resolve_direct_stream_urls(
+            &key.0,
+            key.1,
+            cf.as_deref(),
+            cb.as_deref(),
+        )
+        .await;
+        let mut s = lock_state(&state);
+        s.pro.prefetching_streams.remove(&key);
+        if let Ok(resolved) = res {
+            if s.pro.resolved_streams.len() >= 32 {
+                if let Some(oldest) = s
+                    .pro
+                    .resolved_streams
+                    .iter()
+                    .min_by_key(|(_, v)| v.resolved_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    s.pro.resolved_streams.remove(&oldest);
+                }
+            }
+            s.pro.resolved_streams.insert(key, resolved);
+        }
+    });
+}

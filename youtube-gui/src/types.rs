@@ -204,6 +204,8 @@ pub struct ProClientState {
     pub last_removed_history: Option<(String, youtube_client_lib::utils::PlaybackProgress)>,
     pub last_cleared_queue: Vec<youtube_client_lib::QueueItem>,
     pub settings_tab: usize,
+    pub resolved_streams: HashMap<(String, u32), youtube_client_lib::player::ResolvedStreamUrls>,
+    pub prefetching_streams: HashSet<(String, u32)>,
 }
 
 pub struct AppState {

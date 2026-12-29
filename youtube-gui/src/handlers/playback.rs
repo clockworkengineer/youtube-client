@@ -519,17 +519,56 @@ pub fn handle_playback_action(
                     &format!("Streaming video target: {target_uri}"),
                 );
 
-                let (loudnorm, silence_trim, max_res_h) = {
+                let (loudnorm, silence_trim, max_res_h, cached_direct, next_queue_vid) = {
                     let s = lock_state(&state_clone);
+                    let eff_h = s.pro.stream_max_height.unwrap_or(1080);
+                    let cached = if is_mpv {
+                        s.pro
+                            .resolved_streams
+                            .get(&(vid.clone(), eff_h))
+                            .filter(|r| r.is_fresh())
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    let next_q = s
+                        .queue
+                        .items()
+                        .front()
+                        .filter(|q| !q.is_audio && q.local_path.is_none())
+                        .map(|q| q.video_id.clone());
                     (
                         s.pro.audio_loudnorm,
                         s.pro.audio_silence_trim,
                         s.pro.stream_max_height,
+                        cached,
+                        next_q,
                     )
                 };
+                if cached_direct.is_none() && is_mpv {
+                    // Warm the cache in parallel so Stop -> Replay, Pop-Out Window, or PiP is instant
+                    crate::actions::spawn_prefetch_stream_urls(state_clone.clone(), vid.clone());
+                }
+                if let Some(next_vid) = next_queue_vid {
+                    crate::actions::spawn_prefetch_stream_urls(state_clone.clone(), next_vid);
+                }
+
                 let defer_seek_via_ipc =
                     is_mpv && ipc_pipe.is_some() && target_uri.starts_with("http");
                 let cli_start = if defer_seek_via_ipc { None } else { start };
+                let (launch_target, direct_audio, disable_ytdl) = match cached_direct {
+                    Some(resolved) => {
+                        append_to_log(
+                            &log_file,
+                            "INFO",
+                            &format!(
+                                "Using pre-resolved direct stream URL for {vid} (fast startup)"
+                            ),
+                        );
+                        (resolved.video_url, resolved.audio_url, true)
+                    }
+                    None => (target_uri.clone(), None, false),
+                };
                 let mut play_opts = youtube_client_lib::player::PlayOptions::new()
                     .with_start_secs(cli_start)
                     .with_title(Some(video_title.clone()))
@@ -539,6 +578,8 @@ pub fn handle_playback_action(
                     .with_window_geometry(docked_geom, is_docked && docked_wid.is_none())
                     .with_audio_dsp(loudnorm, silence_trim)
                     .with_max_resolution_height(max_res_h)
+                    .with_direct_audio_file(direct_audio)
+                    .with_disable_ytdl(disable_ytdl)
                     .with_play_and_exit(!is_mpv && has_more_in_queue)
                     .with_volume(Some(vol))
                     .with_speed(Some(speed))
@@ -550,7 +591,7 @@ pub fn handle_playback_action(
                     play_opts = play_opts.with_ipc_pipe(pipe.clone());
                 }
 
-                match registry.launch_child(std::ffi::OsStr::new(&target_uri), &play_opts) {
+                match registry.launch_child(std::ffi::OsStr::new(&launch_target), &play_opts) {
                     Err(e) => {
                         append_to_log(
                             &log_file,
@@ -611,7 +652,7 @@ pub fn handle_playback_action(
                             child_arc,
                             pipe,
                             vid,
-                            target_uri,
+                            launch_target,
                             video_title,
                             channel_title,
                             thumb_url,

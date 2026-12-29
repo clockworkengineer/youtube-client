@@ -59,16 +59,20 @@ pub fn write_json_atomic<T: serde::Serialize + ?Sized>(
     write_atomic(path, &content)
 }
 
+/// Deserialize a JSON file into `T`, returning `None` if missing, unreadable, or invalid.
+pub fn read_json_opt<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let content = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<T>(&content).ok()
+}
+
+/// Deserialize a JSON file into `T`, returning `T::default()` if missing, unreadable, or invalid.
+pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    read_json_opt(path).unwrap_or_default()
+}
+
 /// Load playback progress map (`video_id -> PlaybackProgress`) from a JSON file.
 pub fn load_playback_positions_from_file(path: &Path) -> HashMap<String, PlaybackProgress> {
-    if path.exists() {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, PlaybackProgress>>(&content) {
-                return map;
-            }
-        }
-    }
-    HashMap::new()
+    read_json_or_default(path)
 }
 
 /// Save playback progress map to a JSON file atomically using a temporary file.

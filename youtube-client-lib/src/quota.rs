@@ -105,14 +105,12 @@ impl QuotaTracker {
 
     /// Load quota status from a JSON file, or initialize a new tracker if file does not exist or is invalid.
     pub fn load_from_file_or_new(path: &Path) -> Self {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            if let Ok(status) = serde_json::from_str::<QuotaStatus>(&content) {
-                let tracker = Self {
-                    status: Mutex::new(status),
-                };
-                tracker.check_day_rollover();
-                return tracker;
-            }
+        if let Some(status) = crate::utils::read_json_opt::<QuotaStatus>(path) {
+            let tracker = Self {
+                status: Mutex::new(status),
+            };
+            tracker.check_day_rollover();
+            return tracker;
         }
         Self::new()
     }

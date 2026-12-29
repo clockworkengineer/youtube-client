@@ -433,9 +433,27 @@ pub fn handle_library_action(
         }
         PendingAction::RemoveHistoryItem { video_id } => {
             let mut s_lock = lock_state(state);
-            s_lock.playback_positions.remove(video_id);
-            s_lock.save_playback_positions();
-            s_lock.set_toast(format!("Removed '{video_id}' from history."), false);
+            if let Some(removed) = s_lock.playback_positions.remove(video_id) {
+                let label = removed.title.clone().unwrap_or_else(|| video_id.clone());
+                s_lock.pro.last_removed_history = Some((video_id.clone(), removed));
+                s_lock.save_playback_positions();
+                s_lock.set_toast_with_action(
+                    format!("Removed '{label}' from watch history."),
+                    false,
+                    "↩ Undo",
+                    PendingAction::UndoRemoveHistory,
+                );
+            }
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::UndoRemoveHistory => {
+            let mut s_lock = lock_state(state);
+            if let Some((vid, prog)) = s_lock.pro.last_removed_history.take() {
+                s_lock.playback_positions.insert(vid, prog);
+                s_lock.save_playback_positions();
+                s_lock.set_toast("Restored item to watch history.", false);
+            }
             ctx.request_repaint();
             true
         }

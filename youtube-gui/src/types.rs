@@ -199,6 +199,11 @@ pub struct ProClientState {
     pub saved_normal_window_size: Option<[f32; 2]>,
     pub transcript_digests: HashMap<String, youtube_client_lib::TranscriptDigest>,
     pub show_sidebar: bool,
+    pub toast_action: Option<(String, PendingAction)>,
+    pub pending_confirm: Option<crate::ui::ConfirmModalRequest>,
+    pub last_removed_history: Option<(String, youtube_client_lib::utils::PlaybackProgress)>,
+    pub last_cleared_queue: Vec<youtube_client_lib::QueueItem>,
+    pub settings_tab: usize,
 }
 
 pub struct AppState {
@@ -251,6 +256,7 @@ pub struct AppState {
     pub last_feed_refresh: Option<std::time::Instant>,
     pub distraction_free_mode: bool,
     pub dep_health: youtube_client_lib::utils::DependencyHealth,
+    pub services: crate::services::GuiServices,
     pub pro: ProClientState,
 }
 
@@ -264,44 +270,99 @@ pub fn lock_state(state: &Arc<Mutex<AppState>>) -> MutexGuard<'_, AppState> {
 impl AppState {
     pub const MAX_THUMBNAILS: usize = 150;
 
-    pub fn save_playback_positions(&self) {
-        let path = self.playback_positions_path.clone();
-        let positions = self.playback_positions.clone();
+    /// Spawn a background thread to persist any `Serialize` value atomically as JSON (DRY).
+    fn spawn_save_json<T: serde::Serialize + Send + 'static>(path: PathBuf, value: T) {
         std::thread::spawn(move || {
-            let _ = youtube_client_lib::utils::save_playback_positions_to_file(&path, &positions);
+            let _ = youtube_client_lib::utils::write_json_atomic(&path, &value);
         });
+    }
+
+    /// Construct a fresh isolated `AppState` rooted at `tmp_dir` for unit tests (DRY).
+    #[cfg(test)]
+    pub fn new_test(tmp_dir: PathBuf) -> Arc<Mutex<Self>> {
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        Arc::new(Mutex::new(Self {
+            subscriptions: None,
+            new_videos: None,
+            cleared_video_ids: HashSet::new(),
+            watched_video_ids: HashSet::new(),
+            thumbnails: HashMap::new(),
+            thumbnail_lru: VecDeque::new(),
+            current_view: View::Subscriptions,
+            view_history: Vec::new(),
+            logging_in: false,
+            login_error: None,
+            downloads: HashMap::new(),
+            download_metadata: HashMap::new(),
+            download_cancel_tokens: HashMap::new(),
+            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_items: Vec::new(),
+            player_state: PlayerState::default(),
+            playlists: None,
+            playlist_action_status: None,
+            downloads_dir: tmp_dir.clone(),
+            log_file: tmp_dir.join("test.log"),
+            cleared_videos_path: tmp_dir.join("cleared.json"),
+            watched_videos_path: tmp_dir.join("watched.json"),
+            playback_positions_path: tmp_dir.join("positions.json"),
+            playback_positions: HashMap::new(),
+            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
+            quota_path: tmp_dir.join("quota.json"),
+            mock_backend: None,
+            cached_backend: None,
+            toast: None,
+            sponsor_segments: HashMap::new(),
+            dearrow_titles: HashMap::new(),
+            transcripts: HashMap::new(),
+            related_videos: HashMap::new(),
+            recent_searches: VecDeque::new(),
+            last_dismissed_video: None,
+            audio_cancel_token: None,
+            queue: youtube_client_lib::PlaybackQueue::new(),
+            queue_path: tmp_dir.join("queue.json"),
+            bookmarks: youtube_client_lib::BookmarkStore::default(),
+            bookmarks_path: tmp_dir.join("bookmarks.json"),
+            sleep_timer_deadline: None,
+            show_queue_drawer: false,
+            pending_auto_action: None,
+            active_theme: "dark".into(),
+            active_profile: "default".into(),
+            channel_speeds: HashMap::new(),
+            last_feed_refresh: None,
+            distraction_free_mode: false,
+            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            services: crate::services::GuiServices::in_memory(),
+            pro: ProClientState::default(),
+        }))
+    }
+
+    pub fn save_playback_positions(&self) {
+        Self::spawn_save_json(
+            self.playback_positions_path.clone(),
+            self.playback_positions.clone(),
+        );
     }
 
     pub fn save_cleared_videos(&self) {
-        let path = self.cleared_videos_path.clone();
-        let set_to_save = self.cleared_video_ids.clone();
-        std::thread::spawn(move || {
-            let _ = youtube_client_lib::utils::save_string_set_to_file(&path, &set_to_save);
-        });
+        Self::spawn_save_json(
+            self.cleared_videos_path.clone(),
+            self.cleared_video_ids.clone(),
+        );
     }
 
     pub fn save_watched_videos(&self) {
-        let path = self.watched_videos_path.clone();
-        let set_to_save = self.watched_video_ids.clone();
-        std::thread::spawn(move || {
-            let _ = youtube_client_lib::utils::save_string_set_to_file(&path, &set_to_save);
-        });
+        Self::spawn_save_json(
+            self.watched_videos_path.clone(),
+            self.watched_video_ids.clone(),
+        );
     }
 
     pub fn save_queue(&self) {
-        let path = self.queue_path.clone();
-        let queue = self.queue.clone();
-        std::thread::spawn(move || {
-            let _ = queue.save_to_file(&path);
-        });
+        Self::spawn_save_json(self.queue_path.clone(), self.queue.clone());
     }
 
     pub fn save_bookmarks(&self) {
-        let path = self.bookmarks_path.clone();
-        let bookmarks = self.bookmarks.clone();
-        std::thread::spawn(move || {
-            let _ = bookmarks.save_to_file(&path);
-        });
+        Self::spawn_save_json(self.bookmarks_path.clone(), self.bookmarks.clone());
     }
 
     /// Record or clear playback progress for `video_id`, preserving any existing metadata fields.
@@ -347,6 +408,19 @@ impl AppState {
 
     pub fn set_toast(&mut self, message: impl Into<String>, is_error: bool) {
         self.toast = Some((message.into(), std::time::Instant::now(), is_error));
+        self.pro.toast_action = None;
+    }
+
+    /// Show a toast notification with an inline recovery or Undo action button (Heuristics 3 & 9).
+    pub fn set_toast_with_action(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        action_label: impl Into<String>,
+        action: PendingAction,
+    ) {
+        self.toast = Some((message.into(), std::time::Instant::now(), is_error));
+        self.pro.toast_action = Some((action_label.into(), action));
     }
 
     pub fn record_search(&mut self, query: &str) {
@@ -850,5 +924,15 @@ pub enum PendingAction {
     ExportEncryptedWorkspaceBackup {
         path: PathBuf,
         passphrase: String,
+    },
+    RequestConfirm(Box<crate::ui::ConfirmModalRequest>),
+    UndoRemoveHistory,
+    UndoClearQueue,
+    RemoveRecentSearch {
+        query: String,
+    },
+    OpenLogFile,
+    GoToSettingsTab {
+        tab: usize,
     },
 }

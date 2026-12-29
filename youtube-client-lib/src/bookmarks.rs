@@ -25,14 +25,7 @@ pub struct BookmarkStore {
 impl BookmarkStore {
     /// Load bookmarks from `path`, returning an empty store if missing or invalid.
     pub fn load_from_file(path: &Path) -> Self {
-        if path.exists() {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                if let Ok(store) = serde_json::from_str::<Self>(&content) {
-                    return store;
-                }
-            }
-        }
-        Self::default()
+        crate::utils::read_json_or_default(path)
     }
 
     /// Persist bookmarks atomically to `path`.

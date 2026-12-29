@@ -19,10 +19,37 @@ struct StageHostInner {
     last_canvas_rect: Option<egui::Rect>,
 }
 
+/// Cross-platform contract for embedding an external video surface inside the Theater Stage (LSP).
+#[allow(dead_code)]
+pub trait StageEmbedder: Send + Sync {
+    fn set_parent_hwnd(&self, hwnd: isize);
+    fn recreate_embed_wid(&self, ctx: &egui::Context, canvas_rect: egui::Rect) -> Option<i64>;
+    fn destroy_child(&self);
+    fn sync_frame(&self, ctx: &egui::Context, should_show: bool, canvas_rect: Option<egui::Rect>);
+}
+
 /// Thread-safe handle managing the native child video host subwindow embedded in `youtube-gui`.
 #[derive(Clone, Debug, Default)]
 pub struct EmbeddedStageHost {
     inner: Arc<Mutex<StageHostInner>>,
+}
+
+impl StageEmbedder for EmbeddedStageHost {
+    fn set_parent_hwnd(&self, hwnd: isize) {
+        EmbeddedStageHost::set_parent_hwnd(self, hwnd);
+    }
+
+    fn recreate_embed_wid(&self, ctx: &egui::Context, canvas_rect: egui::Rect) -> Option<i64> {
+        EmbeddedStageHost::recreate_embed_wid(self, ctx, canvas_rect)
+    }
+
+    fn destroy_child(&self) {
+        EmbeddedStageHost::destroy_child(self);
+    }
+
+    fn sync_frame(&self, ctx: &egui::Context, should_show: bool, canvas_rect: Option<egui::Rect>) {
+        EmbeddedStageHost::sync_frame(self, ctx, should_show, canvas_rect);
+    }
 }
 
 impl EmbeddedStageHost {

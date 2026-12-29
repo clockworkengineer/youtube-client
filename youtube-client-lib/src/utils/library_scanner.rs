@@ -37,10 +37,8 @@ pub fn check_dependency_health() -> DependencyHealth {
 /// Run `yt-dlp -U` to self-update `yt-dlp` to the latest release.
 pub async fn update_yt_dlp() -> Result<String, String> {
     let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
-    let mut cmd = tokio::process::Command::new(ytdlp_bin);
+    let mut cmd = crate::utils::hidden_tokio_command(ytdlp_bin);
     cmd.arg("-U");
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
 
     let out = cmd
         .output()

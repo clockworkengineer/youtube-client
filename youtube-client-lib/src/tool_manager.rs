@@ -109,10 +109,8 @@ pub async fn install_or_update_portable_ytdlp(
     })?;
 
     // Query installed version
-    let mut cmd = tokio::process::Command::new(&dest);
+    let mut cmd = crate::utils::hidden_tokio_command(&dest);
     cmd.arg("--version");
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
 
     let ver = cmd
         .output()
@@ -153,24 +151,23 @@ pub async fn test_youtube_stream_auth(
         "jNQXAC9IVRw" // "Me at the zoo" public benchmark video
     };
     let ytdlp = resolve_managed_or_system_tool("yt-dlp");
-    let mut cmd = tokio::process::Command::new(&ytdlp);
+    let mut cmd = crate::utils::hidden_tokio_command(&ytdlp);
     cmd.arg("--simulate")
         .arg("--no-warnings")
         .arg("--no-playlist")
         .arg("--print")
         .arg("%(title)s [%(resolution)s]");
 
-    if let Some(cf) = resolve_cookies_file(None) {
-        cmd.arg("--cookies").arg(cf);
-    } else if let Some(cb) = resolve_cookies_from_browser(None) {
-        cmd.arg("--cookies-from-browser").arg(cb);
-    }
+    let cf = resolve_cookies_file(None);
+    let cb = if cf.is_none() {
+        resolve_cookies_from_browser(None)
+    } else {
+        None
+    };
+    crate::utils::append_tokio_ytdlp_cookie_args(&mut cmd, cf.as_deref(), cb.as_deref());
 
     cmd.arg("--")
         .arg(format!("https://www.youtube.com/watch?v={vid}"));
-
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
 
     let out = cmd
         .output()

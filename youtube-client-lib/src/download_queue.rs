@@ -52,10 +52,7 @@ pub struct PersistentDownloadQueue {
 impl PersistentDownloadQueue {
     /// Load queue from `path`, resetting any interrupted `Downloading` jobs to `Paused` for safe resume.
     pub fn load_from_file(path: &Path) -> Self {
-        let mut q = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .unwrap_or_default();
+        let mut q: Self = crate::utils::read_json_or_default(path);
         for entry in &mut q.entries {
             if entry.state == QueuedDownloadState::Downloading {
                 entry.state = QueuedDownloadState::Paused;

@@ -16,6 +16,7 @@ mod handlers;
 mod os_integration;
 mod playback_controller;
 mod player;
+mod services;
 mod theme;
 mod types;
 mod ui;
@@ -26,7 +27,10 @@ use handlers::dispatch_pending_action;
 use playback_controller::HybridPlaybackController;
 use theme::apply_theme;
 use types::*;
-use ui::{PlayerDockParams, render_command_palette, render_player_dock, render_queue_drawer};
+use ui::{
+    PlayerDockParams, render_command_palette, render_confirm_dialog, render_player_dock,
+    render_queue_drawer,
+};
 use views::*;
 
 use eframe::egui;
@@ -172,6 +176,7 @@ impl YoutubeGuiApp {
             last_feed_refresh: None,
             distraction_free_mode: config.distraction_free_mode.unwrap_or(false),
             dep_health,
+            services: services::GuiServices::production(),
             pro: ProClientState {
                 persistent_downloads: youtube_client_lib::PersistentDownloadQueue::load_from_file(
                     &youtube_client_lib::resolve_app_data_path("download_queue.json"),
@@ -773,12 +778,12 @@ impl eframe::App for YoutubeGuiApp {
                         ),
                         (
                             matches!(current_view, View::Library),
-                            "📁 Offline Library".to_string(),
+                            "📁 Library".to_string(),
                             PendingAction::GoToLibrary,
                         ),
                         (
                             matches!(current_view, View::History),
-                            "⏱ Watch History".to_string(),
+                            "⏱ History".to_string(),
                             PendingAction::GoToHistory,
                         ),
                         (
@@ -788,7 +793,7 @@ impl eframe::App for YoutubeGuiApp {
                         ),
                         (
                             matches!(current_view, View::About),
-                            "ℹ About".to_string(),
+                            "ℹ Help & About".to_string(),
                             PendingAction::GoToAbout,
                         ),
                     ];
@@ -871,8 +876,8 @@ impl eframe::App for YoutubeGuiApp {
                         }
                     }
                     if ui
-                        .button("⚡ Cmd")
-                        .on_hover_text("Open Command Palette (Ctrl+K)")
+                        .button("⚡ Commands")
+                        .on_hover_text("Open Quick Commands Palette (Ctrl+K)")
                         .clicked()
                     {
                         self.command_palette_open = true;
@@ -885,10 +890,141 @@ impl eframe::App for YoutubeGuiApp {
                     {
                         self.shortcuts_modal_open = !self.shortcuts_modal_open;
                     }
+
+                    // Global live status pills (Heuristic 1: Visibility of System Status)
+                    let pal = crate::theme::palette(ui);
+                    if active_dl_count > 0 {
+                        if ui
+                            .small_button(
+                                egui::RichText::new(format!("⬇ {active_dl_count} active"))
+                                    .color(pal.accent)
+                                    .strong(),
+                            )
+                            .on_hover_text("View active downloads")
+                            .clicked()
+                        {
+                            action = PendingAction::GoToDownloads;
+                        }
+                    }
+                    if self.settings_form.is_dirty() && !matches!(current_view, View::Settings) {
+                        if ui
+                            .small_button(
+                                egui::RichText::new("● Unsaved Settings")
+                                    .color(pal.warning)
+                                    .strong(),
+                            )
+                            .on_hover_text("You have unsaved changes in Settings — click to review")
+                            .clicked()
+                        {
+                            action = PendingAction::GoToSettings;
+                        }
+                    }
+
+                    // Inline Search Suggestions & Recent Searches Popover (Heuristic 6: Recognition)
+                    if response.has_focus() {
+                        let (recent_q, sug_q) = {
+                            let s = lock_state(&self.state);
+                            (
+                                s.recent_searches.iter().take(5).cloned().collect::<Vec<_>>(),
+                                s.pro
+                                    .search_suggestions
+                                    .iter()
+                                    .take(5)
+                                    .cloned()
+                                    .collect::<Vec<_>>(),
+                            )
+                        };
+                        let trimmed = self.search_input.trim();
+                        let show_suggestions = trimmed.len() >= 2 && !sug_q.is_empty();
+                        let show_recent = !recent_q.is_empty();
+                        if show_suggestions || show_recent {
+                            let anchor = response.rect.left_bottom() + egui::vec2(0.0, 2.0);
+                            egui::Area::new(egui::Id::new("top_search_popover"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(anchor)
+                                .show(ctx, |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.set_min_width(270.0);
+                                        if show_suggestions {
+                                            ui.label(
+                                                egui::RichText::new("Suggestions")
+                                                    .small()
+                                                    .color(pal.text_muted),
+                                            );
+                                            for s_item in &sug_q {
+                                                if ui
+                                                    .selectable_label(false, format!("🔍 {s_item}"))
+                                                    .clicked()
+                                                {
+                                                    self.search_input = s_item.clone();
+                                                    action = PendingAction::Search {
+                                                        query: s_item.clone(),
+                                                        filter: Some(
+                                                            self.search_filter_state
+                                                                .to_search_filter(),
+                                                        ),
+                                                    };
+                                                }
+                                            }
+                                            if show_recent {
+                                                ui.separator();
+                                            }
+                                        }
+                                        if show_recent {
+                                            ui.label(
+                                                egui::RichText::new("Recent Searches")
+                                                    .small()
+                                                    .color(pal.text_muted),
+                                            );
+                                            for r_item in &recent_q {
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            false,
+                                                            format!("⏱ {r_item}"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.search_input = r_item.clone();
+                                                        action = PendingAction::Search {
+                                                            query: r_item.clone(),
+                                                            filter: Some(
+                                                                self.search_filter_state
+                                                                    .to_search_filter(),
+                                                            ),
+                                                        };
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
+                                                                .small_button("✖")
+                                                                .on_hover_text(
+                                                                    "Remove recent search",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                action =
+                                                                    PendingAction::RemoveRecentSearch {
+                                                                        query: r_item.clone(),
+                                                                    };
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                        }
+                                    });
+                                });
+                        }
+                    }
                 });
                 ui.add_space(5.0);
 
-                // Navigation Tabs
+                // Navigation Tabs (hidden when Left Sidebar is expanded to prevent duplicate chrome)
+                if !show_sidebar {
                 ui.horizontal_wrapped(|ui| {
                     let on_subs = matches!(
                         current_view,
@@ -974,25 +1110,89 @@ impl eframe::App for YoutubeGuiApp {
                     ui.add_space(8.0);
                     let on_about = matches!(current_view, View::About);
                     if ui
-                        .selectable_label(on_about, "ℹ About & Help")
-                        .on_hover_text("App info, keyboard shortcuts & troubleshooting (Alt+7)")
+                        .selectable_label(on_about, "ℹ Help & About")
+                        .on_hover_text("Searchable help, keyboard shortcuts & diagnostics (Alt+7)")
                         .clicked()
                     {
                         action = PendingAction::GoToAbout;
                     }
                 });
-                ui.add_space(5.0);
+                }
+                ui.add_space(4.0);
                 ui.separator();
-                ui.add_space(5.0);
+                ui.add_space(4.0);
 
-                // Toast notification banner
+                // Contextual Breadcrumb & Back Bar on drill-down screens (Heuristics 3 & 6)
+                let breadcrumb_opt: Option<(String, String)> = match &current_view {
+                    View::ChannelVideos { channel_title, .. } => {
+                        Some(("Subscriptions".to_string(), channel_title.clone()))
+                    }
+                    View::PlaylistVideos { playlist_title, .. } => {
+                        Some(("Playlists".to_string(), playlist_title.clone()))
+                    }
+                    View::VideoDetails { video, .. } => {
+                        let parent_lbl = {
+                            let s = lock_state(&self.state);
+                            match s.view_history.last() {
+                                Some(View::ChannelVideos { channel_title, .. }) => {
+                                    format!("Subscriptions › {channel_title}")
+                                }
+                                Some(View::PlaylistVideos { playlist_title, .. }) => {
+                                    format!("Playlists › {playlist_title}")
+                                }
+                                Some(View::SearchResults { query, .. }) => {
+                                    format!("Search \"{query}\"")
+                                }
+                                Some(View::NewVideos) => "New Videos".to_string(),
+                                Some(View::History) => "History".to_string(),
+                                _ => "Videos".to_string(),
+                            }
+                        };
+                        Some((
+                            parent_lbl,
+                            youtube_client_lib::utils::truncate(&video.title, 60).into_owned(),
+                        ))
+                    }
+                    View::SearchResults { query, .. } => {
+                        Some(("Search".to_string(), format!("\"{query}\"")))
+                    }
+                    _ => None,
+                };
+                if let Some((parent_crumb, leaf_crumb)) = breadcrumb_opt {
+                    let pal = crate::theme::palette(ui);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("← Back")
+                            .on_hover_text("Return to previous screen (Esc / Alt+Left)")
+                            .clicked()
+                        {
+                            action = PendingAction::GoBack;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{parent_crumb}  › "))
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                        ui.label(
+                            egui::RichText::new(leaf_crumb)
+                                .small()
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+
+                // Theme-adaptive Toast Notification Banner with Undo / Recovery Action (Heuristics 1, 3, 9)
                 let toast_data = {
                     let mut s = lock_state(&self.state);
                     if let Some((msg, time, is_err)) = &s.toast {
-                        if time.elapsed().as_secs() < 5 {
-                            Some((msg.clone(), *is_err))
+                        let ttl_secs = if *is_err { 12 } else { 6 };
+                        if time.elapsed().as_secs() < ttl_secs {
+                            Some((msg.clone(), *is_err, s.pro.toast_action.clone()))
                         } else {
                             s.toast = None;
+                            s.pro.toast_action = None;
                             None
                         }
                     } else {
@@ -1000,38 +1200,63 @@ impl eframe::App for YoutubeGuiApp {
                     }
                 };
 
-                if let Some((msg, is_err)) = toast_data {
+                if let Some((msg, is_err, toast_act)) = toast_data {
+                    let pal = crate::theme::palette(ui);
                     ui.horizontal(|ui| {
-                        let (bg, fg) = if is_err {
-                            (
-                                egui::Color32::from_rgb(85, 25, 25),
-                                egui::Color32::from_rgb(255, 180, 180),
-                            )
+                        let (bg, fg, icon) = if is_err {
+                            (pal.banner_err_bg, pal.banner_err_fg, "⚠")
                         } else {
-                            (
-                                egui::Color32::from_rgb(25, 75, 45),
-                                egui::Color32::from_rgb(180, 255, 200),
-                            )
+                            (pal.banner_ok_bg, pal.banner_ok_fg, "✔")
                         };
                         egui::Frame::none()
                             .fill(bg)
-                            .rounding(egui::Rounding::same(4.0))
-                            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 5.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&msg).color(fg).small());
+                                    ui.label(
+                                        egui::RichText::new(format!("{icon} {msg}"))
+                                            .color(fg)
+                                            .small(),
+                                    );
+                                    if let Some((act_label, act_payload)) = toast_act {
+                                        if ui
+                                            .small_button(
+                                                egui::RichText::new(&act_label)
+                                                    .strong()
+                                                    .color(fg),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = act_payload;
+                                            let mut s = lock_state(&self.state);
+                                            s.toast = None;
+                                            s.pro.toast_action = None;
+                                        }
+                                    } else if is_err {
+                                        if ui
+                                            .small_button(
+                                                egui::RichText::new("📄 View Log").color(fg),
+                                            )
+                                            .on_hover_text("Open youtube-client.log for details")
+                                            .clicked()
+                                        {
+                                            action = PendingAction::OpenLogFile;
+                                        }
+                                    }
                                     if ui
-                                        .small_button("✖")
+                                        .small_button(egui::RichText::new("✖").color(fg))
                                         .on_hover_text("Dismiss notification")
                                         .clicked()
                                     {
                                         let mut s = lock_state(&self.state);
                                         s.toast = None;
+                                        s.pro.toast_action = None;
                                     }
                                 });
                             });
                     });
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
                 }
             }
 
@@ -1207,9 +1432,30 @@ impl eframe::App for YoutubeGuiApp {
                     }
                 }
                 View::Settings => {
+                    let (target_tab, s_active_theme) = {
+                        let s = lock_state(&self.state);
+                        (s.pro.settings_tab, s.active_theme.clone())
+                    };
+                    if target_tab < views::settings_view::SETTINGS_TABS.len()
+                        && self.settings_form.filter_query.is_empty()
+                        && target_tab != self.settings_form.active_tab
+                    {
+                        self.settings_form.active_tab = target_tab;
+                    }
                     let s = lock_state(&self.state);
                     if let Some(act) = render_settings_view(ui, &mut self.settings_form, &s) {
                         action = act;
+                    }
+                    drop(s);
+                    lock_state(&self.state).pro.settings_tab = self.settings_form.active_tab;
+                    // Live theme preview while editing Settings (Heuristic 2: direct manipulation)
+                    if self.settings_form.theme != self.applied_theme {
+                        apply_theme(ctx, &self.settings_form.theme);
+                        self.applied_theme = self.settings_form.theme.clone();
+                    } else if !self.settings_form.is_dirty() && s_active_theme != self.applied_theme
+                    {
+                        apply_theme(ctx, &s_active_theme);
+                        self.applied_theme = s_active_theme;
                     }
                 }
                 View::About => {
@@ -1237,7 +1483,7 @@ impl eframe::App for YoutubeGuiApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .default_width(420.0)
+                .default_width(440.0)
                 .open(&mut keep_open)
                 .show(ctx, |ui| {
                     egui::Grid::new("shortcuts_grid")
@@ -1245,22 +1491,9 @@ impl eframe::App for YoutubeGuiApp {
                         .spacing([20.0, 6.0])
                         .striped(true)
                         .show(ui, |ui| {
-                            let rows = [
-                                ("Ctrl + K", "Open Universal Command Palette"),
-                                ("Ctrl + F  or  /", "Focus global search bar"),
-                                ("?", "Toggle this Shortcuts Cheat-Sheet"),
-                                ("Space  or  K", "Play / Pause active media"),
-                                ("J  /  L", "Seek backward / forward 10 seconds"),
-                                ("M", "Mute / Unmute audio"),
-                                ("[  /  ]", "Decrease / Increase playback speed"),
-                                ("F5  or  Ctrl + R", "Refresh current view"),
-                                ("Esc  or  Alt + Left", "Navigate Back"),
-                                ("Ctrl + S", "Save Settings (in Settings view)"),
-                                ("Alt + 1 .. 8", "Switch tabs (Subs, New, Playlists, Library, History, Settings, About, Downloads)"),
-                            ];
-                            for (key, desc) in rows {
-                                ui.label(egui::RichText::new(key).monospace().strong());
-                                ui.label(desc);
+                            for entry in crate::constants::SHORTCUTS {
+                                ui.label(egui::RichText::new(entry.keys).monospace().strong());
+                                ui.label(entry.description);
                                 ui.end_row();
                             }
                         });
@@ -1270,6 +1503,20 @@ impl eframe::App for YoutubeGuiApp {
             }
         }
 
+        // Unified Destructive Confirmation Modal (Heuristics 3 & 5)
+        {
+            let mut pending_confirm = lock_state(&self.state).pro.pending_confirm.clone();
+            if pending_confirm.is_some() {
+                if let Some(confirmed) = render_confirm_dialog(ctx, &mut pending_confirm) {
+                    action = confirmed;
+                }
+                lock_state(&self.state).pro.pending_confirm = pending_confirm;
+            }
+        }
+
+        if matches!(action, PendingAction::SaveSettings(_)) {
+            self.settings_form.mark_saved();
+        }
         dispatch_pending_action(action, &self.state, &self.audio_tx, ctx);
 
         // Synchronize embedded Win32 child video viewport position/visibility with the active frame
@@ -1460,6 +1707,7 @@ mod gui_coverage_tests {
             last_feed_refresh: None,
             distraction_free_mode: false,
             dep_health: youtube_client_lib::utils::DependencyHealth::default(),
+            services: services::GuiServices::in_memory(),
             pro: ProClientState::default(),
         }))
     }
@@ -1839,58 +2087,8 @@ mod gui_actions_and_branches_tests {
             );
         }
 
-        let state = Arc::new(Mutex::new(AppState {
-            subscriptions: None,
-            new_videos: None,
-            cleared_video_ids: std::collections::HashSet::new(),
-            watched_video_ids: std::collections::HashSet::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_lru: VecDeque::new(),
-            current_view: View::Subscriptions,
-            view_history: Vec::new(),
-            logging_in: false,
-            login_error: None,
-            downloads: HashMap::new(),
-            download_metadata: HashMap::new(),
-            download_cancel_tokens: HashMap::new(),
-            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
-            library_items: Vec::new(),
-            player_state: PlayerState::default(),
-            playlists: None,
-            playlist_action_status: None,
-            downloads_dir: tmp.clone(),
-            log_file: tmp.join("test.log"),
-            cleared_videos_path: tmp.join("cleared.json"),
-            watched_videos_path: tmp.join("watched.json"),
-            playback_positions_path: tmp.join("positions.json"),
-            playback_positions: HashMap::new(),
-            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
-            quota_path: tmp.join("quota.json"),
-            mock_backend: Some(mock.clone()),
-            cached_backend: None,
-            toast: None,
-            sponsor_segments: HashMap::new(),
-            dearrow_titles: HashMap::new(),
-            transcripts: HashMap::new(),
-            related_videos: HashMap::new(),
-            recent_searches: VecDeque::new(),
-            last_dismissed_video: None,
-            audio_cancel_token: None,
-            queue: youtube_client_lib::PlaybackQueue::new(),
-            queue_path: tmp.join("queue.json"),
-            bookmarks: youtube_client_lib::BookmarkStore::default(),
-            bookmarks_path: tmp.join("bookmarks.json"),
-            sleep_timer_deadline: None,
-            show_queue_drawer: false,
-            pending_auto_action: None,
-            active_theme: "dark".into(),
-            active_profile: "default".into(),
-            channel_speeds: HashMap::new(),
-            last_feed_refresh: None,
-            distraction_free_mode: false,
-            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
-            pro: ProClientState::default(),
-        }));
+        let state = AppState::new_test(tmp);
+        lock_state(&state).mock_backend = Some(mock.clone());
         (state, mock)
     }
 

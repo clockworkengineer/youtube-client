@@ -48,7 +48,11 @@ Previously, `youtube-gui` and `youtube-client` directly constructed and held ref
    All variants implement the segregated Reader/Mutator traits, `MediaDownloader`, `capabilities(&self) -> BackendCapabilities`, and pagination/streaming via generic `paginate_slice` / `paginate_stream`.
 3. **SRP Module Decomposition Across Crates:**
    - `youtube-client-lib`: `utils/` split into 6 submodules (`validation`, `formatting`, `persistence`, `library_scanner`, `logging`, `ryd`); `LocalPrivacyBackend` delegates to `InvidiousClient`, `YtDlpMetadataClient`, and `FeedFilterRules`.
-   - `youtube-gui`: Unified `PlaybackController` / `HybridPlaybackController` (`playback_controller.rs`) abstracts Rodio and external MPV IPC; shell widgets extracted into `theme.rs`, `constants.rs`, and `ui/{command_palette,player_dock,queue_drawer}.rs`.
+   - `youtube-gui`:
+     - **`GuiServices` DIP Container (`services.rs`):** Injects `Arc<dyn ConfigStore>`, `Arc<dyn ExternalOpener>`, and `Arc<PlayerRegistry>` into `AppState` (`GuiServices::production()` vs. side-effect-free `GuiServices::in_memory()` in tests).
+     - **`ActionHandler` & `ActionDispatcher` OCP Registry (`handlers/mod.rs`):** Composable handler chain replacing hardcoded dispatch branches; playback decomposed by SRP into `handlers/playback.rs`, `handlers/playback_diagnostics.rs`, and `handlers/playback_ipc.rs`.
+     - **`StageEmbedder` LSP Trait (`embedded_mpv.rs`) & `PlaybackController` (`playback_controller.rs`):** Uniform contracts for native Win32 `--wid` Theater Stage embedding and hybrid Rodio/MPV IPC transport.
+     - Shell widgets extracted into `theme.rs`, `constants.rs`, and `ui/{command_palette,player_dock,queue_drawer}.rs`.
    - `youtube-installer`: Extracted `cli.rs` and `PlatformIntegrator` (`WindowsPlatform`, `LinuxPlatform`, `MacOsPlatform`) while staying free of `youtube-client-lib`.
 
 ---

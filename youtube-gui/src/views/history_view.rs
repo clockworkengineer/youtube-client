@@ -33,12 +33,13 @@ pub fn render_history_view(
 
     let now_secs = youtube_client_lib::utils::now_unix_secs();
 
+    let pal = crate::theme::palette(ui);
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("⏱ Watch Progress History")
                 .size(22.0)
                 .strong()
-                .color(egui::Color32::WHITE),
+                .color(pal.text_primary),
         );
         ui.add_space(6.0);
         ui.label(
@@ -227,12 +228,8 @@ pub fn render_history_view(
                                 format!("YouTube Video ({video_id})")
                             };
 
-                            ui.label(
-                                egui::RichText::new(&title)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .on_hover_text(format!("Video ID: {video_id}"));
+                            ui.label(egui::RichText::new(&title).strong().color(pal.text_primary))
+                                .on_hover_text(format!("Video ID: {video_id}"));
 
                             if let Some(ref ch) = progress.channel_title {
                                 if !ch.trim().is_empty() {

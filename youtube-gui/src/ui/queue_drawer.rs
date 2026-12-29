@@ -60,7 +60,17 @@ pub fn render_queue_drawer(
                             .on_hover_text("Clear upcoming queue")
                             .clicked()
                     {
-                        action = Some(PendingAction::ClearQueue);
+                        action = Some(PendingAction::RequestConfirm(Box::new(
+                            crate::ui::ConfirmModalRequest {
+                                title: "Clear Playback Queue".to_string(),
+                                message: format!(
+                                    "Remove all {queue_len} upcoming item(s) from your Up Next queue?"
+                                ),
+                                confirm_label: "🗑 Clear Queue".to_string(),
+                                is_danger: true,
+                                action: PendingAction::ClearQueue,
+                            },
+                        )));
                     }
                 });
             });

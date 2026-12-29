@@ -64,6 +64,40 @@ pub fn handle_navigation_action(
             s_lock.navigate_clear_history(View::History);
             true
         }
+        PendingAction::GoToSettingsTab { tab } => {
+            let mut s_lock = lock_state(state);
+            s_lock.pro.settings_tab = *tab;
+            s_lock.navigate_clear_history(View::Settings);
+            true
+        }
+        PendingAction::RequestConfirm(req) => {
+            let mut s_lock = lock_state(state);
+            s_lock.pro.pending_confirm = Some((**req).clone());
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::RemoveRecentSearch { query } => {
+            let mut s_lock = lock_state(state);
+            s_lock
+                .recent_searches
+                .retain(|q| !q.eq_ignore_ascii_case(query));
+            ctx.request_repaint();
+            true
+        }
+        PendingAction::OpenLogFile => {
+            let (log_path, opener) = {
+                let s = lock_state(state);
+                (s.log_file.clone(), s.services.opener.clone())
+            };
+            if log_path.exists() {
+                if let Err(e) = opener.open(&log_path.to_string_lossy()) {
+                    lock_state(state).set_toast(format!("Could not open log file: {e}"), true);
+                }
+            } else {
+                lock_state(state).set_toast("No log file has been created yet.", false);
+            }
+            true
+        }
         _ => false,
     }
 }

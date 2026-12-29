@@ -88,6 +88,32 @@ pub fn render_command_palette(
                         ("⬇ Go to Downloads Manager", PendingAction::GoToDownloads),
                         ("⏱ Go to Watch History", PendingAction::GoToHistory),
                         ("⚙ Go to Settings", PendingAction::GoToSettings),
+                        (
+                            "🎨 Settings: Appearance & Profiles",
+                            PendingAction::GoToSettingsTab { tab: 0 },
+                        ),
+                        (
+                            "🎬 Settings: Video Playback",
+                            PendingAction::GoToSettingsTab { tab: 1 },
+                        ),
+                        (
+                            "📥 Settings: Downloads & Storage",
+                            PendingAction::GoToSettingsTab { tab: 2 },
+                        ),
+                        (
+                            "🛡 Settings: Privacy & SponsorBlock",
+                            PendingAction::GoToSettingsTab { tab: 3 },
+                        ),
+                        (
+                            "🍪 Settings: Accounts, Cookies & Quota",
+                            PendingAction::GoToSettingsTab { tab: 4 },
+                        ),
+                        (
+                            "📦 Settings: Backup, Sync & Tools",
+                            PendingAction::GoToSettingsTab { tab: 5 },
+                        ),
+                        ("ℹ Help, Shortcuts & Diagnostics", PendingAction::GoToAbout),
+                        ("📄 Open Diagnostic Log File", PendingAction::OpenLogFile),
                         ("📋 Toggle Up Next Queue", PendingAction::ToggleQueueDrawer),
                     ];
                     for (label, act) in nav_items {

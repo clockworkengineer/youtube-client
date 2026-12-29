@@ -7,9 +7,10 @@ use crate::types::{AppState, PendingAction, lock_state};
 pub fn handle_settings_action(action: &PendingAction, state: &Arc<Mutex<AppState>>) -> bool {
     match action {
         PendingAction::SaveSettings(update) => {
-            let mut config = youtube_client_lib::load_config();
+            let config_store = lock_state(state).services.config_store.clone();
+            let mut config = config_store.load();
             let mode_changed = update.apply_to_config(&mut config);
-            let _ = youtube_client_lib::save_config(&config);
+            let _ = config_store.save(&config);
 
             let mut s_lock = lock_state(state);
             s_lock.active_theme = update.theme.clone();

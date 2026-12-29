@@ -552,24 +552,17 @@ pub fn render_channel_view(
                         }
 
                         if let Some(tok) = next_page_token {
-                            ui.add_space(8.0);
-                            ui.vertical_centered(|ui| {
-                                if loading_more {
-                                    ui.spinner();
-                                    ui.label("Loading more uploads...");
-                                } else if ui
-                                    .button(
-                                        egui::RichText::new("⬇ Load More Channel Uploads").strong(),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(PendingAction::LoadMoreChannelVideos {
-                                        channel_id: channel_id.to_string(),
-                                        page_token: tok,
-                                    });
-                                }
-                            });
-                            ui.add_space(12.0);
+                            if crate::views::render_load_more_footer(
+                                ui,
+                                loading_more,
+                                "Loading more uploads...",
+                                "⬇ Load More Channel Uploads",
+                            ) {
+                                action = Some(PendingAction::LoadMoreChannelVideos {
+                                    channel_id: channel_id.to_string(),
+                                    page_token: tok,
+                                });
+                            }
                         }
                     });
             }

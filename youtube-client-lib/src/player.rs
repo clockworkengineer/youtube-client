@@ -155,12 +155,7 @@ impl PlayOptions {
 
 /// Configure child process logging and window suppression flags.
 pub fn configure_process_logging(cmd: &mut Command, log_file: Option<&Path>) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::utils::apply_hidden_window(cmd);
 
     let log_file_path = log_file
         .map(|p| p.to_path_buf())

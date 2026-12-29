@@ -48,12 +48,13 @@ pub fn render_library_view(
     let total_bytes: u64 = all_items.iter().map(|i| i.size_bytes).sum();
     let total_size_str = youtube_client_lib::utils::format_file_size(total_bytes);
 
+    let pal = crate::theme::palette(ui);
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("📁 Offline Media Library")
                 .size(22.0)
                 .strong()
-                .color(egui::Color32::WHITE),
+                .color(pal.text_primary),
         );
         ui.add_space(6.0);
         ui.label(

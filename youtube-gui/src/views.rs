@@ -41,6 +41,31 @@ use youtube_client_lib::utils::DownloadStatus;
 use crate::actions::fetch_thumbnail;
 use crate::types::{ActiveBackend, AppState, PendingAction, PlayerCommand, Thumbnail, lock_state};
 
+/// Render a centered pagination footer with loading spinner or bold "Load More" button (DRY).
+/// Returns `true` when the user clicks the button.
+pub fn render_load_more_footer(
+    ui: &mut egui::Ui,
+    loading: bool,
+    loading_label: &str,
+    button_label: &str,
+) -> bool {
+    let mut clicked = false;
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        if loading {
+            ui.spinner();
+            ui.label(loading_label);
+        } else if ui
+            .button(egui::RichText::new(button_label).strong())
+            .clicked()
+        {
+            clicked = true;
+        }
+    });
+    ui.add_space(10.0);
+    clicked
+}
+
 /// Render a contextual `(?)` help badge that displays a plain-language tooltip on hover (Heuristic 10).
 pub fn help_badge(ui: &mut egui::Ui, tooltip: &str) {
     ui.label(
@@ -54,10 +79,20 @@ pub fn help_badge(ui: &mut egui::Ui, tooltip: &str) {
 /// Diagnose a raw error string into a plain-language summary and actionable recovery advice (Heuristic 9).
 pub fn diagnose_error(raw_error: &str) -> (&'static str, &'static str, bool) {
     let lower = raw_error.to_lowercase();
-    if lower.contains("quota") || lower.contains("403") {
+    if lower.contains("not a bot")
+        || lower.contains("confirm you")
+        || lower.contains("cookies-from-browser")
+        || lower.contains("dpapi")
+    {
+        (
+            "YouTube requested bot verification or browser cookie access failed.",
+            "Open Settings → Accounts & Cookies and choose Firefox cookies or select an exported cookies.txt file.",
+            false,
+        )
+    } else if lower.contains("quota") || lower.contains("403") {
         (
             "Daily YouTube API quota limit reached or access denied.",
-            "Wait until midnight Pacific Time for your quota to reset, or configure your own Google Cloud OAuth Client ID in Settings.",
+            "Wait until midnight Pacific Time for your quota to reset, switch to Local Privacy Mode, or configure your own Google Cloud OAuth Client ID in Settings.",
             false,
         )
     } else if lower.contains("not signed in")
@@ -80,13 +115,32 @@ pub fn diagnose_error(raw_error: &str) -> (&'static str, &'static str, bool) {
     {
         (
             "yt-dlp is outdated or YouTube changed its stream player format.",
-            "Update yt-dlp by running `yt-dlp -U` (or `winget upgrade yt-dlp.yt-dlp` on Windows) and retry.",
+            "Update yt-dlp from Settings → Backup & Tools (or run `yt-dlp -U`) and retry.",
             false,
         )
     } else if lower.contains("yt-dlp") || lower.contains("ffmpeg") {
         (
             "Required media helper tool (yt-dlp or ffmpeg) was not found.",
-            "Install yt-dlp and ffmpeg (e.g. `winget install yt-dlp.yt-dlp` on Windows or `brew install yt-dlp` on macOS) and restart the app.",
+            "Click 'Install Portable yt-dlp' in Settings → Backup & Tools, or install via winget/brew and restart.",
+            false,
+        )
+    } else if lower.contains("no space")
+        || lower.contains("permission denied")
+        || lower.contains("access is denied")
+    {
+        (
+            "Could not write to the downloads or configuration folder.",
+            "Check available disk space and folder write permissions in Settings → Downloads.",
+            false,
+        )
+    } else if lower.contains("proxy")
+        || lower.contains("mbedtls")
+        || lower.contains("handshake")
+        || lower.contains("ssl")
+    {
+        (
+            "Secure connection to YouTube failed or proxy settings were rejected.",
+            "Verify your internet connection and optional Proxy URL in Settings → Privacy & Filters, then retry.",
             false,
         )
     } else if lower.contains("dns")
@@ -102,7 +156,7 @@ pub fn diagnose_error(raw_error: &str) -> (&'static str, &'static str, bool) {
     } else {
         (
             "Something went wrong while communicating with YouTube.",
-            "Try clicking Retry below, or check Settings if the issue persists.",
+            "Try clicking Retry below, or open the diagnostic log for more details.",
             false,
         )
     }
@@ -117,40 +171,37 @@ pub fn render_error_banner(
     action_out: &mut PendingAction,
 ) {
     let (summary, hint, needs_auth) = diagnose_error(raw_error);
+    let pal = crate::theme::palette(ui);
+    let lower = raw_error.to_lowercase();
+    let is_cookie_err =
+        lower.contains("not a bot") || lower.contains("confirm you") || lower.contains("cookies");
     egui::Frame::group(ui.style())
-        .fill(egui::Color32::from_rgb(45, 25, 28))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            egui::Color32::from_rgb(180, 70, 70),
-        ))
+        .fill(pal.banner_err_bg)
+        .stroke(egui::Stroke::new(1.0_f32, pal.danger))
         .rounding(egui::Rounding::same(6.0))
         .inner_margin(12.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("⚠")
-                        .size(20.0)
-                        .color(egui::Color32::from_rgb(255, 110, 110)),
-                );
+                ui.label(egui::RichText::new("⚠").size(20.0).color(pal.danger));
                 ui.vertical(|ui| {
                     ui.label(
                         egui::RichText::new(heading)
                             .size(15.0)
                             .strong()
-                            .color(egui::Color32::from_rgb(255, 160, 160)),
+                            .color(pal.banner_err_fg),
                     );
                     ui.add_space(2.0);
-                    ui.label(egui::RichText::new(summary).color(egui::Color32::WHITE));
+                    ui.label(egui::RichText::new(summary).color(pal.text_primary));
                     ui.label(
                         egui::RichText::new(format!("💡 Suggestion: {hint}"))
                             .size(12.0)
-                            .color(egui::Color32::from_rgb(210, 210, 220)),
+                            .color(pal.text_secondary),
                     );
                 });
             });
 
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !matches!(retry_action, PendingAction::None)
                     && ui
                         .button(egui::RichText::new("🔄 Retry").strong())
@@ -164,12 +215,24 @@ pub fn render_error_banner(
                         .button(
                             egui::RichText::new("🔐 Sign In Again")
                                 .strong()
-                                .color(egui::Color32::from_rgb(130, 200, 255)),
+                                .color(pal.accent),
                         )
                         .on_hover_text("Re-authenticate with your Google account")
                         .clicked()
                 {
                     *action_out = PendingAction::SpawnDefaultLogin;
+                }
+                if is_cookie_err
+                    && ui
+                        .button(
+                            egui::RichText::new("🍪 Configure Cookies")
+                                .strong()
+                                .color(pal.accent),
+                        )
+                        .on_hover_text("Open Settings → Accounts & Cookies")
+                        .clicked()
+                {
+                    *action_out = PendingAction::GoToSettingsTab { tab: 4 };
                 }
                 if ui
                     .button("⚙ Open Settings")
@@ -178,19 +241,26 @@ pub fn render_error_banner(
                 {
                     *action_out = PendingAction::GoToSettings;
                 }
+                if ui
+                    .button("📄 View Log")
+                    .on_hover_text("Open diagnostic log file")
+                    .clicked()
+                {
+                    *action_out = PendingAction::OpenLogFile;
+                }
             });
 
             ui.add_space(4.0);
             ui.collapsing(
                 egui::RichText::new("Technical Details")
                     .size(11.0)
-                    .color(egui::Color32::GRAY),
+                    .color(pal.text_muted),
                 |ui| {
                     ui.label(
                         egui::RichText::new(raw_error)
                             .monospace()
                             .size(11.0)
-                            .color(egui::Color32::LIGHT_GRAY),
+                            .color(pal.text_secondary),
                     );
                 },
             );
@@ -1022,63 +1092,10 @@ mod tests {
 
     #[test]
     fn test_remove_video_from_playlist_button_renders_and_clicks() {
-        use std::collections::{HashMap, HashSet, VecDeque};
-        use std::sync::{Arc, Mutex, mpsc};
+        use std::sync::{Arc, mpsc};
 
-        let tmp = std::env::temp_dir().join("yt_gui_playlist_item_remove_test");
-        let _ = std::fs::create_dir_all(&tmp);
-        let state = Arc::new(Mutex::new(AppState {
-            subscriptions: None,
-            new_videos: None,
-            cleared_video_ids: HashSet::new(),
-            watched_video_ids: HashSet::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_lru: VecDeque::new(),
-            current_view: crate::types::View::Subscriptions,
-            view_history: Vec::new(),
-            logging_in: false,
-            login_error: None,
-            downloads: HashMap::new(),
-            download_metadata: HashMap::new(),
-            download_cancel_tokens: HashMap::new(),
-            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
-            library_items: Vec::new(),
-            player_state: crate::types::PlayerState::default(),
-            playlists: None,
-            playlist_action_status: None,
-            downloads_dir: tmp.clone(),
-            log_file: tmp.join("test.log"),
-            cleared_videos_path: tmp.join("cleared.json"),
-            watched_videos_path: tmp.join("watched.json"),
-            playback_positions_path: tmp.join("positions.json"),
-            playback_positions: HashMap::new(),
-            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
-            quota_path: tmp.join("quota.json"),
-            mock_backend: None,
-            cached_backend: None,
-            toast: None,
-            sponsor_segments: HashMap::new(),
-            dearrow_titles: HashMap::new(),
-            transcripts: HashMap::new(),
-            related_videos: HashMap::new(),
-            recent_searches: VecDeque::new(),
-            last_dismissed_video: None,
-            audio_cancel_token: None,
-            queue: youtube_client_lib::PlaybackQueue::new(),
-            queue_path: tmp.join("queue.json"),
-            bookmarks: youtube_client_lib::BookmarkStore::default(),
-            bookmarks_path: tmp.join("bookmarks.json"),
-            sleep_timer_deadline: None,
-            show_queue_drawer: false,
-            pending_auto_action: None,
-            active_theme: "dark".into(),
-            active_profile: "default".into(),
-            channel_speeds: HashMap::new(),
-            last_feed_refresh: None,
-            distraction_free_mode: false,
-            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
-            pro: crate::types::ProClientState::default(),
-        }));
+        let state =
+            AppState::new_test(std::env::temp_dir().join("yt_gui_playlist_item_remove_test"));
         let http = youtube_client_lib::utils::default_http_client();
         let (audio_tx, _audio_rx) = mpsc::channel();
         let videos = Some(Ok(Arc::new(vec![Video {
@@ -1203,5 +1220,45 @@ mod tests {
                 video_id: "vid_abc12345".into(),
             })
         );
+    }
+
+    #[test]
+    fn test_ui_palette_light_vs_dark_contrast_and_settings_validation() {
+        let light = crate::theme::palette_for_dark_mode(false);
+        let dark = crate::theme::palette_for_dark_mode(true);
+        assert_ne!(light.text_primary, egui::Color32::WHITE);
+        assert!(light.text_primary.r() < 80);
+        assert!(dark.text_primary.r() > 200);
+
+        let mut form = SettingsFormState::default();
+        assert!(!form.is_dirty());
+        form.proxy_url = "invalid-proxy".to_string();
+        assert!(form.is_dirty());
+        assert!(form.validate().iter().any(|(k, _)| *k == "proxy_url"));
+
+        form.download_rate_limit = "fast".to_string();
+        assert!(
+            form.validate()
+                .iter()
+                .any(|(k, _)| *k == "download_rate_limit")
+        );
+
+        form.discard_changes();
+        assert!(!form.is_dirty());
+        assert!(form.validate().is_empty());
+    }
+
+    #[test]
+    fn test_expanded_diagnose_error_categories() {
+        let (bot_summary, bot_hint, _) =
+            diagnose_error("ERROR: Sign in to confirm you're not a bot");
+        assert!(bot_summary.to_lowercase().contains("bot"));
+        assert!(bot_hint.contains("Accounts & Cookies"));
+
+        let (disk_summary, _, _) = diagnose_error("os error 28: No space left on device");
+        assert!(disk_summary.to_lowercase().contains("write"));
+
+        let (tls_summary, _, _) = diagnose_error("mbedtls_ssl_handshake returned -0x7280");
+        assert!(tls_summary.to_lowercase().contains("connection"));
     }
 }

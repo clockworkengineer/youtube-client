@@ -194,14 +194,7 @@ impl PlaybackQueue {
 
     /// Load a persisted playback queue from disk, returning an empty queue if missing/invalid.
     pub fn load_from_file(path: &std::path::Path) -> Self {
-        if path.exists() {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                if let Ok(q) = serde_json::from_str::<Self>(&content) {
-                    return q;
-                }
-            }
-        }
-        Self::new()
+        crate::utils::read_json_or_default(path)
     }
 
     /// Persist the playback queue atomically to disk.

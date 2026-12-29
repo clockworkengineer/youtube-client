@@ -53,11 +53,12 @@ pub fn render_player_dock(
         );
 
     egui::TopBottomPanel::bottom("audio_player").show(ctx, |ui| {
+        let pal = crate::theme::palette(ui);
         ui.horizontal_wrapped(|ui| {
             match params.active_backend {
                 ActiveBackend::InternalAudio if params.buffering => {
                     ui.spinner();
-                    ui.label(egui::RichText::new("⏳ Buffering Audio:").strong());
+                    ui.label(egui::RichText::new("⏳ Loading Audio:").strong());
                 }
                 ActiveBackend::InternalAudio => {
                     ui.label(egui::RichText::new("🎵 Audio:").strong());
@@ -66,28 +67,16 @@ pub fn render_player_dock(
                     if params.dur <= 0.0 && params.pos <= 0.0 {
                         ui.spinner();
                     }
-                    ui.label(
-                        egui::RichText::new("🎵 Instant Audio:")
-                            .strong()
-                            .color(egui::Color32::from_rgb(120, 235, 165)),
-                    );
+                    ui.label(egui::RichText::new("🎵 Audio:").strong().color(pal.success));
                 }
-                ActiveBackend::ExternalMpv => {
-                    if params.dur <= 0.0 && params.pos <= 0.0 {
+                ActiveBackend::ExternalMpv | ActiveBackend::ExternalPlayer => {
+                    if params.active_backend == ActiveBackend::ExternalMpv
+                        && params.dur <= 0.0
+                        && params.pos <= 0.0
+                    {
                         ui.spinner();
                     }
-                    ui.label(
-                        egui::RichText::new("🎬 MPV Video:")
-                            .strong()
-                            .color(egui::Color32::from_rgb(130, 200, 255)),
-                    );
-                }
-                ActiveBackend::ExternalPlayer => {
-                    ui.label(
-                        egui::RichText::new("🎬 External Video:")
-                            .strong()
-                            .color(egui::Color32::from_rgb(130, 200, 255)),
-                    );
+                    ui.label(egui::RichText::new("🎬 Video:").strong().color(pal.accent));
                 }
                 ActiveBackend::None => {
                     ui.label(egui::RichText::new("📋 Queue Ready:").strong());
@@ -250,31 +239,30 @@ pub fn render_player_dock(
                 }
             }
 
-            // Real-time Audio DSP Menu (Loudness Normalization + Smart Silence Trimming)
             let dsp_active = params.audio_loudnorm || params.audio_silence_trim;
             let dsp_label = if dsp_active {
-                "🎚 DSP ●"
+                "🎚 Audio Effects ●"
             } else {
-                "🎚 DSP"
+                "🎚 Audio Effects"
             };
             ui.menu_button(dsp_label, |ui| {
                 ui.label(
-                    egui::RichText::new("Real-Time Audio DSP (MPV)")
+                    egui::RichText::new("Real-Time Audio Effects")
                         .strong()
                         .small(),
                 );
                 let mut ln = params.audio_loudnorm;
                 if ui
-                    .checkbox(&mut ln, "🔊 Loudness Normalize (dynaudnorm)")
-                    .on_hover_text("Automatically level quiet speech & loud music")
+                    .checkbox(&mut ln, "🔊 Volume Leveling")
+                    .on_hover_text("Automatically balance quiet speech and loud music")
                     .clicked()
                 {
                     action = Some(PendingAction::ToggleAudioLoudnorm);
                 }
                 let mut st = params.audio_silence_trim;
                 if ui
-                    .checkbox(&mut st, "✂ Smart Silence Trim (Smart Speed)")
-                    .on_hover_text("Automatically skip dead air & pauses in podcasts/lectures")
+                    .checkbox(&mut st, "✂ Skip Silence")
+                    .on_hover_text("Automatically skip long pauses in podcasts and lectures")
                     .clicked()
                 {
                     action = Some(PendingAction::ToggleAudioSilenceTrim);

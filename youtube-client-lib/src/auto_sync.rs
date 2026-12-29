@@ -89,10 +89,7 @@ pub struct AutoSyncStore {
 
 impl AutoSyncStore {
     pub fn load_from_file(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .unwrap_or_default()
+        crate::utils::read_json_or_default(path)
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), String> {

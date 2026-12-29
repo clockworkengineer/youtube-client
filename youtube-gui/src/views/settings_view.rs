@@ -1,6 +1,18 @@
+use crate::theme::palette;
 use crate::types::{AppState, PendingAction, SettingsUpdate};
+use crate::ui::ConfirmModalRequest;
+use crate::ui::design_system::{inline_field_error, view_header};
 use crate::views::help_badge;
 use eframe::egui;
+
+pub const SETTINGS_TABS: &[(&str, &str)] = &[
+    ("🎨", "General"),
+    ("🎬", "Playback"),
+    ("📥", "Downloads"),
+    ("🛡", "Privacy & Filters"),
+    ("🍪", "Accounts & Cookies"),
+    ("📦", "Backup & Tools"),
+];
 
 pub struct SettingsFormState {
     pub player_path: String,
@@ -27,6 +39,9 @@ pub struct SettingsFormState {
     pub sponsorblock_remove_downloads: bool,
     pub proxy_url: String,
     pub theme: String,
+    pub active_tab: usize,
+    pub filter_query: String,
+    saved_snapshot: Option<SettingsUpdate>,
 }
 
 impl Default for SettingsFormState {
@@ -36,7 +51,7 @@ impl Default for SettingsFormState {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        Self {
+        let mut s = Self {
             player_path: config.player_path.unwrap_or_default(),
             downloads_dir: config
                 .downloads_dir
@@ -67,13 +82,17 @@ impl Default for SettingsFormState {
             sponsorblock_remove_downloads: config.sponsorblock_remove_downloads.unwrap_or(false),
             proxy_url: config.proxy_url.unwrap_or_default(),
             theme: config.theme.unwrap_or_else(|| "dark".to_string()),
-        }
+            active_tab: 0,
+            filter_query: String::new(),
+            saved_snapshot: None,
+        };
+        s.mark_saved();
+        s
     }
 }
 
 impl SettingsFormState {
-    /// Convert the current form state into a `PendingAction::SaveSettings` payload.
-    pub fn to_save_action(&self) -> PendingAction {
+    pub fn to_settings_update(&self) -> SettingsUpdate {
         let non_empty = |s: &str| {
             let t = s.trim();
             (!t.is_empty()).then(|| t.to_string())
@@ -91,7 +110,7 @@ impl SettingsFormState {
             .filter(|s| !s.is_empty())
             .collect();
 
-        PendingAction::SaveSettings(Box::new(SettingsUpdate {
+        SettingsUpdate {
             player_path: non_empty(&self.player_path),
             downloads_dir: non_empty(&self.downloads_dir),
             cookies_file: non_empty(&self.cookies_file),
@@ -113,7 +132,98 @@ impl SettingsFormState {
             sponsorblock_remove_downloads: self.sponsorblock_remove_downloads,
             proxy_url: non_empty(&self.proxy_url),
             theme: self.theme.clone(),
-        }))
+        }
+    }
+
+    pub fn to_save_action(&self) -> PendingAction {
+        PendingAction::SaveSettings(Box::new(self.to_settings_update()))
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_snapshot = Some(self.to_settings_update());
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.saved_snapshot
+            .as_ref()
+            .is_some_and(|snap| *snap != self.to_settings_update())
+    }
+
+    pub fn discard_changes(&mut self) {
+        let Some(snap) = self.saved_snapshot.clone() else {
+            return;
+        };
+        self.player_path = snap.player_path.unwrap_or_default();
+        self.downloads_dir = snap
+            .downloads_dir
+            .unwrap_or_else(|| "downloads".to_string());
+        self.cookies_from_browser = snap.cookies_from_browser.unwrap_or_default();
+        self.cookies_file = snap.cookies_file.unwrap_or_default();
+        self.preferred_resolution = snap
+            .preferred_resolution
+            .unwrap_or_else(|| "1080p".to_string());
+        self.preferred_audio_bitrate = snap
+            .preferred_audio_bitrate
+            .unwrap_or_else(|| "320".to_string());
+        self.sponsorblock_enabled = snap.sponsorblock_enabled;
+        self.sponsorblock_categories = snap.sponsorblock_categories;
+        self.local_mode = snap.local_mode;
+        self.invidious_instance = snap.invidious_instance.unwrap_or_default();
+        self.invidious_instances_input = snap.invidious_instances.join(", ");
+        self.download_rate_limit = snap.download_rate_limit.unwrap_or_default();
+        self.hide_shorts = snap.hide_shorts;
+        self.dearrow_enabled = snap.dearrow_enabled;
+        self.distraction_free_mode = snap.distraction_free_mode;
+        self.blocked_keywords_input = snap.blocked_keywords.join(", ");
+        self.embed_subtitles = snap.embed_subtitles;
+        self.embed_metadata = snap.embed_metadata;
+        self.sponsorblock_remove_downloads = snap.sponsorblock_remove_downloads;
+        self.proxy_url = snap.proxy_url.unwrap_or_default();
+        self.theme = snap.theme;
+    }
+
+    pub fn validate(&self) -> Vec<(&'static str, String)> {
+        let mut errs = Vec::new();
+        let proxy = self.proxy_url.trim();
+        if !proxy.is_empty()
+            && !(proxy.starts_with("http://")
+                || proxy.starts_with("https://")
+                || proxy.starts_with("socks5://")
+                || proxy.starts_with("socks5h://"))
+        {
+            errs.push((
+                "proxy_url",
+                "Proxy URL must start with http://, https://, socks5://, or socks5h://".to_string(),
+            ));
+        }
+        let inv = self.invidious_instance.trim();
+        if !inv.is_empty() && !(inv.starts_with("http://") || inv.starts_with("https://")) {
+            errs.push((
+                "invidious_instance",
+                "Invidious instance must start with https:// or http://".to_string(),
+            ));
+        }
+        let rl = self.download_rate_limit.trim();
+        if !rl.is_empty() {
+            let trimmed_num = rl.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
+            if trimmed_num.is_empty() || trimmed_num.parse::<f64>().is_err() {
+                errs.push((
+                    "download_rate_limit",
+                    "Use a number with optional K, M, or G suffix (e.g. 5M or 500K)".to_string(),
+                ));
+            }
+        }
+        let pp = self.player_path.trim();
+        if !pp.is_empty()
+            && (pp.contains('\\') || pp.contains('/') || pp.to_lowercase().ends_with(".exe"))
+            && !std::path::Path::new(pp).is_file()
+        {
+            errs.push((
+                "player_path",
+                "Custom player executable path does not exist on disk".to_string(),
+            ));
+        }
+        errs
     }
 
     pub fn reset_to_defaults(&mut self) {
@@ -150,42 +260,158 @@ pub fn render_settings_view(
     state: &AppState,
 ) -> Option<PendingAction> {
     let mut action = None;
+    let pal = palette(ui);
 
     let confirm_signout_id = ui.make_persistent_id("confirm_signout_toggle");
     let mut confirm_signout = ui
         .data_mut(|d| d.get_temp::<bool>(confirm_signout_id))
         .unwrap_or(false);
+    let confirm_reset_id = ui.make_persistent_id("confirm_reset_defaults_toggle");
+    let mut confirm_reset = ui
+        .data_mut(|d| d.get_temp::<bool>(confirm_reset_id))
+        .unwrap_or(false);
 
-    ui.horizontal(|ui| {
-        ui.heading(
-            egui::RichText::new("⚙ Settings & Configuration")
-                .size(22.0)
-                .strong()
-                .color(egui::Color32::WHITE),
-        );
-        ui.add_space(16.0);
-        if ui
-            .button(egui::RichText::new("💾 Save Settings").strong())
-            .on_hover_text("Save configuration changes to disk (Ctrl+S)")
-            .clicked()
-        {
-            action = Some(form_state.to_save_action());
+    let validation_errors = form_state.validate();
+    let is_valid = validation_errors.is_empty();
+    let is_dirty = form_state.is_dirty();
+
+    view_header(
+        ui,
+        "⚙",
+        "Settings",
+        Some("Preferences & configuration"),
+        |ui| {
+            if ui
+                .add_enabled(
+                    is_valid && is_dirty,
+                    egui::Button::new(egui::RichText::new("💾 Save Settings").strong().color(
+                        if is_valid && is_dirty {
+                            pal.success
+                        } else {
+                            pal.text_muted
+                        },
+                    )),
+                )
+                .on_hover_text("Save configuration changes to disk (Ctrl+S)")
+                .on_disabled_hover_text(if !is_valid {
+                    "Fix the highlighted validation errors before saving"
+                } else {
+                    "No unsaved changes"
+                })
+                .clicked()
+            {
+                action = Some(form_state.to_save_action());
+            }
+            if is_dirty
+                && ui
+                    .button("↩ Discard")
+                    .on_hover_text("Revert all unsaved edits")
+                    .clicked()
+            {
+                form_state.discard_changes();
+            }
+            if confirm_reset {
+                ui.label(egui::RichText::new("Reset all?").small().color(pal.warning));
+                if ui
+                    .button(
+                        egui::RichText::new("✔ Yes, Reset")
+                            .strong()
+                            .color(pal.danger),
+                    )
+                    .clicked()
+                {
+                    form_state.reset_to_defaults();
+                    confirm_reset = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    confirm_reset = false;
+                }
+            } else if ui
+                .button("↺ Reset Defaults")
+                .on_hover_text("Restore recommended default settings")
+                .clicked()
+            {
+                confirm_reset = true;
+            }
+        },
+    );
+
+    if is_dirty || !is_valid {
+        ui.add_space(4.0);
+        let (bg, fg, msg) = if !is_valid {
+            (
+                pal.banner_err_bg,
+                pal.banner_err_fg,
+                format!(
+                    "⚠ {} validation issue(s) — fix highlighted fields before saving.",
+                    validation_errors.len()
+                ),
+            )
+        } else {
+            (
+                pal.banner_warn_bg,
+                pal.banner_warn_fg,
+                "● You have unsaved changes — click Save Settings (Ctrl+S) or Discard.".to_string(),
+            )
+        };
+        egui::Frame::none()
+            .fill(bg)
+            .rounding(egui::Rounding::same(5.0))
+            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(msg).small().color(fg));
+            });
+    }
+
+    ui.add_space(8.0);
+
+    ui.horizontal_wrapped(|ui| {
+        for (idx, (icon, label)) in SETTINGS_TABS.iter().enumerate() {
+            let selected =
+                form_state.filter_query.trim().is_empty() && form_state.active_tab == idx;
+            if ui
+                .selectable_label(selected, format!("{icon} {label}"))
+                .clicked()
+            {
+                form_state.active_tab = idx;
+                form_state.filter_query.clear();
+            }
         }
-        if ui
-            .button("↺ Reset Defaults")
-            .on_hover_text("Restore recommended default settings")
-            .clicked()
-        {
-            form_state.reset_to_defaults();
+        ui.add_space(10.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut form_state.filter_query)
+                .hint_text("🔍 Filter settings...")
+                .desired_width(160.0),
+        );
+        if !form_state.filter_query.is_empty() && ui.small_button("✖").clicked() {
+            form_state.filter_query.clear();
         }
     });
-    ui.add_space(10.0);
+
+    ui.add_space(6.0);
     ui.separator();
-    ui.add_space(10.0);
+    ui.add_space(8.0);
+
+    let fq = form_state.filter_query.trim().to_lowercase();
+    let active_tab = form_state.active_tab;
+    let show_section = |tab_idx: usize, keywords: &str| -> bool {
+        if fq.is_empty() {
+            active_tab == tab_idx
+        } else {
+            keywords.to_lowercase().contains(&fq)
+        }
+    };
+    let field_err = |key: &str| -> Option<&str> {
+        validation_errors
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, m)| m.as_str())
+    };
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if show_section(0, "profile workspace switch create delete account") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -218,9 +444,19 @@ pub fn render_settings_view(
                                     .on_hover_text(format!("Delete profile '{prof}'"))
                                     .clicked()
                                 {
-                                    action = Some(PendingAction::DeleteProfile {
-                                        name: prof.clone(),
-                                    });
+                                    action = Some(PendingAction::RequestConfirm(Box::new(
+                                        ConfirmModalRequest {
+                                            title: format!("Delete Profile '{prof}'"),
+                                            message: format!(
+                                                "Permanently delete local profile '{prof}' and its saved subscriptions, groups, and playlists?"
+                                            ),
+                                            confirm_label: "🗑 Delete Profile".to_string(),
+                                            is_danger: true,
+                                            action: PendingAction::DeleteProfile {
+                                                name: prof.clone(),
+                                            },
+                                        },
+                                    )));
                                 }
                             }
                         }
@@ -247,7 +483,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(0, "appearance theme dark light oled catppuccin color") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -273,7 +511,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(5, "dependencies health yt-dlp ffmpeg mpv vlc tools") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -317,7 +557,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(1, "video playback player mpv vlc browser custom path") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -380,11 +622,15 @@ pub fn render_settings_view(
                             });
                         }
                     });
+                    if let Some(err) = field_err("player_path") {
+                        inline_field_error(ui, err);
+                    }
                 });
             });
-
             ui.add_space(12.0);
+            }
 
+            if show_section(2, "downloads storage directory resolution quality bitrate subtitles metadata speed rate limit") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -497,11 +743,15 @@ pub fn render_settings_view(
                                 .desired_width(190.0),
                         );
                     });
+                    if let Some(err) = field_err("download_rate_limit") {
+                        inline_field_error(ui, err);
+                    }
                 });
             });
-
             ui.add_space(12.0);
+            }
 
+            if show_section(3, "sponsorblock skip sponsor intro outro segment") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -572,7 +822,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(3, "privacy local mode shorts dearrow clickbait distraction free keywords invidious proxy") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -621,6 +873,9 @@ pub fn render_settings_view(
                                 .desired_width(280.0),
                         );
                     });
+                    if let Some(err) = field_err("invidious_instance") {
+                        inline_field_error(ui, err);
+                    }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label("Invidious Failover Mirrors (comma-separated):");
@@ -639,11 +894,15 @@ pub fn render_settings_view(
                                 .desired_width(280.0),
                         );
                     });
+                    if let Some(err) = field_err("proxy_url") {
+                        inline_field_error(ui, err);
+                    }
                 });
             });
-
             ui.add_space(12.0);
+            }
 
+            if show_section(4, "cookies browser chrome firefox edge brave bot authentication") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -715,7 +974,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(4, "quota api budget google cloud daily limit") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -786,7 +1047,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(5, "backup migration opml csv newpipe restore sync encrypted portable") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -963,7 +1226,9 @@ pub fn render_settings_view(
             });
 
             ui.add_space(12.0);
+            }
 
+            if show_section(4, "account sign out oauth google") || show_section(5, "account sign out yt-dlp portable test stream auth log diagnostic") {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -1125,12 +1390,20 @@ pub fn render_settings_view(
                     });
                 });
             });
+            ui.add_space(12.0);
+            }
 
-            ui.add_space(16.0);
-
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
-                    .button(egui::RichText::new("💾 Save Settings").size(15.0).strong())
+                    .add_enabled(
+                        is_valid && is_dirty,
+                        egui::Button::new(
+                            egui::RichText::new("💾 Save Settings")
+                                .size(14.5)
+                                .strong(),
+                        ),
+                    )
                     .on_hover_text("Save configuration changes to disk (Ctrl+S)")
                     .clicked()
                 {
@@ -1140,7 +1413,10 @@ pub fn render_settings_view(
             ui.add_space(12.0);
         });
 
-    ui.data_mut(|d| d.insert_temp(confirm_signout_id, confirm_signout));
+    ui.data_mut(|d| {
+        d.insert_temp(confirm_signout_id, confirm_signout);
+        d.insert_temp(confirm_reset_id, confirm_reset);
+    });
 
     action
 }

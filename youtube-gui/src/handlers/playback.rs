@@ -5,6 +5,10 @@ use youtube_client_lib::download::{
 };
 use youtube_client_lib::utils::append_to_log;
 
+#[cfg(test)]
+use crate::handlers::playback_diagnostics::handle_mpv_process_exit;
+use crate::handlers::playback_diagnostics::prune_temp_audio_cache;
+use crate::handlers::playback_ipc::spawn_mpv_ipc_sync_loop;
 use crate::playback_controller::terminate_external_session;
 use crate::types::{ActiveBackend, AppState, PendingAction, PlayerCommand, lock_state};
 
@@ -1158,9 +1162,33 @@ pub fn handle_playback_action(
         }
         PendingAction::ClearQueue => {
             let mut s = lock_state(state);
+            let prior: Vec<_> = s.queue.items().iter().cloned().collect();
             s.queue.clear();
             s.save_queue();
-            s.set_toast("Playback queue cleared.", false);
+            if !prior.is_empty() {
+                s.pro.last_cleared_queue = prior;
+                s.set_toast_with_action(
+                    "Playback queue cleared.",
+                    false,
+                    "↩ Undo",
+                    PendingAction::UndoClearQueue,
+                );
+            } else {
+                s.set_toast("Playback queue cleared.", false);
+            }
+            true
+        }
+        PendingAction::UndoClearQueue => {
+            let mut s = lock_state(state);
+            let restored = std::mem::take(&mut s.pro.last_cleared_queue);
+            let count = restored.len();
+            for item in restored {
+                s.queue.push_back(item);
+            }
+            if count > 0 {
+                s.save_queue();
+                s.set_toast(format!("Restored {count} item(s) to queue."), false);
+            }
             true
         }
         PendingAction::ShuffleQueue => {
@@ -1286,7 +1314,7 @@ pub fn handle_playback_action(
                     s.player_state.ab_loop = Some((pos, 0.0));
                     s.set_toast(
                         format!(
-                            "🔁 Loop point A set at {}",
+                            "ðŸ” Loop point A set at {}",
                             youtube_client_lib::utils::format_time_mmss(pos)
                         ),
                         false,
@@ -1297,7 +1325,7 @@ pub fn handle_playback_action(
                         s.player_state.ab_loop = Some((a, pos));
                         s.set_toast(
                             format!(
-                                "🔁 Looping {} – {}",
+                                "ðŸ” Looping {} â€“ {}",
                                 youtube_client_lib::utils::format_time_mmss(a),
                                 youtube_client_lib::utils::format_time_mmss(pos)
                             ),
@@ -1305,12 +1333,12 @@ pub fn handle_playback_action(
                         );
                     } else {
                         s.player_state.ab_loop = None;
-                        s.set_toast("A–B loop cleared.", false);
+                        s.set_toast("Aâ€“B loop cleared.", false);
                     }
                 }
                 Some(_) => {
                     s.player_state.ab_loop = None;
-                    s.set_toast("A–B loop cleared.", false);
+                    s.set_toast("Aâ€“B loop cleared.", false);
                 }
             }
             let (pipe_opt, ab_now) = (
@@ -1344,7 +1372,7 @@ pub fn handle_playback_action(
             let pipe_opt = {
                 let mut s = lock_state(state);
                 s.player_state.ab_loop = None;
-                s.set_toast("A–B loop cleared.", false);
+                s.set_toast("Aâ€“B loop cleared.", false);
                 if s.player_state.active_backend == ActiveBackend::ExternalMpv {
                     s.player_state.mpv_pipe_path.clone()
                 } else {
@@ -1365,7 +1393,7 @@ pub fn handle_playback_action(
                 let on = s.pro.docked_theater_mode;
                 s.set_toast(
                     if on {
-                        "Docked Theater Stage opened — click Play to watch directly inside the stage."
+                        "Docked Theater Stage opened â€” click Play to watch directly inside the stage."
                     } else {
                         "Docked Theater Stage closed."
                     },
@@ -1425,7 +1453,7 @@ pub fn handle_playback_action(
                 let st = s.pro.audio_silence_trim;
                 s.set_toast(
                     format!(
-                        "Audio DSP — Loudness Norm: {} • Silence Trim: {}",
+                        "Audio DSP â€” Loudness Norm: {} â€¢ Silence Trim: {}",
                         if ln { "ON" } else { "OFF" },
                         if st { "ON" } else { "OFF" }
                     ),
@@ -1658,479 +1686,9 @@ fn spawn_external_player_exit_watcher(
     });
 }
 
-/// Inspect the recent tail of `youtube-client.log` to surface an actionable plain-language
-/// diagnosis when MPV's `ytdl_hook` fails to open a YouTube stream.
-fn diagnose_recent_mpv_log_error(log_file: &std::path::Path) -> Option<&'static str> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(log_file).ok()?;
-    let len = file.metadata().ok()?.len();
-    let tail_offset = len.saturating_sub(3072);
-    let _ = file.seek(SeekFrom::Start(tail_offset));
-    let mut bytes = Vec::with_capacity(3072);
-    let _ = file.take(3072).read_to_end(&mut bytes);
-    let lower = String::from_utf8_lossy(&bytes).to_lowercase();
-    if lower.contains("failed to decrypt with dpapi")
-        || lower.contains("could not copy chrome cookie database")
-    {
-        Some(
-            "Chromium cookie DB is locked/DPAPI-encrypted on Windows — set a cookies.txt file in Settings instead",
-        )
-    } else if lower.contains("not a bot") || lower.contains("sign in to confirm") {
-        Some(
-            "YouTube bot-check rate limit — export a cookies.txt file in Settings if this persists",
-        )
-    } else if lower.contains("private video")
-        || lower.contains("video unavailable")
-        || lower.contains("has been removed")
-    {
-        Some("video is private or unavailable on YouTube")
-    } else {
-        None
-    }
-}
-
-/// Clean up `PlayerState` when an MPV process terminates, auto-advancing the queue if MPV
-/// reached the end of the track or exited with a stream-load error on a queued playlist video.
-fn handle_mpv_process_exit(
-    state: &Arc<Mutex<AppState>>,
-    audio_tx: &Sender<PlayerCommand>,
-    ctx: &egui::Context,
-    pipe_path: &str,
-    exit_status: Option<std::process::ExitStatus>,
-) {
-    let exited_with_error = exit_status.is_some_and(|st| !st.success());
-    let log_diagnosis = if exited_with_error {
-        let log_path = lock_state(state).log_file.clone();
-        diagnose_recent_mpv_log_error(&log_path)
-    } else {
-        None
-    };
-    let mut dispatch_next = false;
-    let mut fallback_browser_url: Option<String> = None;
-    {
-        let mut s = lock_state(state);
-        if s.player_state.mpv_pipe_path.as_deref() == Some(pipe_path) {
-            let pos = s.player_state.position_secs;
-            let dur = s.player_state.duration_secs;
-            let reached_end = dur > 0.0 && pos >= dur - 8.0;
-            let failed_vid = s.player_state.current_video_id.clone();
-            let pending_seek_secs = s
-                .player_state
-                .pending_mpv_seek
-                .as_ref()
-                .filter(|(v, _)| failed_vid.as_deref() == Some(v.as_str()))
-                .map(|(_, sec)| *sec as f32);
-            let playing_from_queue = failed_vid
-                .as_deref()
-                .is_some_and(|vid| s.queue.current().is_some_and(|q| q.video_id == vid));
-            let has_next =
-                !s.queue.is_empty() || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off;
-            let is_bot_or_cookie_err = log_diagnosis.is_some_and(|why| {
-                let l = why.to_lowercase();
-                l.contains("bot") || l.contains("cookie")
-            });
-            let failed_title = if s.player_state.current_title.is_empty() {
-                "video".to_string()
-            } else {
-                s.player_state.current_title.clone()
-            };
-            let log_file = s.log_file.clone();
-
-            s.save_playback_positions();
-            s.player_state.active_backend = ActiveBackend::None;
-            s.player_state.is_external_mpv = false;
-            s.player_state.mpv_audio_only = false;
-            if s.pro.mpv_is_docked {
-                s.pro.mpv_is_docked = false;
-                s.pro.stage_host.destroy_child();
-            }
-            s.player_state.mpv_pipe_path = None;
-            s.player_state.external_child = None;
-            s.player_state.playing = false;
-            s.player_state.current_title.clear();
-            s.player_state.current_video_id = None;
-            s.player_state.position_secs = 0.0;
-            s.player_state.duration_secs = 0.0;
-            s.player_state.pending_mpv_seek = None;
-
-            if reached_end && has_next && playing_from_queue {
-                s.player_state.mpv_stream_failures = 0;
-                dispatch_next = true;
-            } else if exited_with_error {
-                s.player_state.mpv_stream_failures += 1;
-                let reason_suffix = log_diagnosis
-                    .map(|why| format!(" ({why})"))
-                    .unwrap_or_default();
-                if playing_from_queue
-                    && has_next
-                    && !is_bot_or_cookie_err
-                    && s.player_state.mpv_stream_failures < 3
-                {
-                    append_to_log(
-                        &log_file,
-                        "WARN",
-                        &format!(
-                            "MPV failed to load '{failed_title}' (status: {exit_status:?}){reason_suffix}; skipping to next item in queue"
-                        ),
-                    );
-                    s.set_toast(
-                        format!(
-                            "Skipped '{failed_title}'{reason_suffix} — playing next in queue..."
-                        ),
-                        true,
-                    );
-                    dispatch_next = true;
-                } else {
-                    s.player_state.mpv_stream_failures = 0;
-                    append_to_log(
-                        &log_file,
-                        "ERROR",
-                        &format!(
-                            "MPV failed to open stream '{failed_title}' (status: {exit_status:?}){reason_suffix}"
-                        ),
-                    );
-                    if is_bot_or_cookie_err {
-                        if let Some(ref vid) = failed_vid {
-                            if youtube_client_lib::utils::is_valid_video_id(vid) {
-                                let resume_t = pending_seek_secs.unwrap_or(pos);
-                                let url = if resume_t > 1.0 {
-                                    format!(
-                                        "https://www.youtube.com/watch?v={vid}&t={resume_t:.0}s"
-                                    )
-                                } else {
-                                    format!("https://www.youtube.com/watch?v={vid}")
-                                };
-                                append_to_log(
-                                    &log_file,
-                                    "INFO",
-                                    &format!(
-                                        "Falling back to default browser after YouTube bot-check: {url}"
-                                    ),
-                                );
-                                fallback_browser_url = Some(url);
-                            }
-                        }
-                        if fallback_browser_url.is_some() {
-                            s.set_toast(
-                                format!(
-                                    "YouTube bot-check blocked MPV — opened '{failed_title}' in your browser (add cookies.txt in Settings to play in MPV)."
-                                ),
-                                true,
-                            );
-                        } else {
-                            s.set_toast(
-                                format!(
-                                    "YouTube bot-check blocked '{failed_title}' — configure browser cookies in Settings."
-                                ),
-                                true,
-                            );
-                        }
-                    } else {
-                        let fallback_hint = log_diagnosis
-                            .map(|why| format!(": {why}"))
-                            .unwrap_or_else(|| " (check youtube-client.log)".to_string());
-                        s.set_toast(
-                            format!("MPV failed to play '{failed_title}'{fallback_hint}"),
-                            true,
-                        );
-                    }
-                }
-            } else {
-                s.player_state.mpv_stream_failures = 0;
-            }
-            ctx.request_repaint();
-        }
-    }
-    if let Some(url) = fallback_browser_url {
-        #[cfg(not(test))]
-        {
-            let _ = open::that(&url);
-        }
-        #[cfg(test)]
-        {
-            let _ = url;
-        }
-    }
-    if dispatch_next {
-        handle_playback_action(&PendingAction::PlayNextInQueue, state, audio_tx, ctx);
-    }
-}
-
-/// Check whether a tracked child process has exited (`Some(Some(status))` on exit,
-/// `Some(None)` on OS handle error, or `None` when the child process is still running).
-fn poll_child_exit(
-    child_arc: &Arc<Mutex<std::process::Child>>,
-) -> Option<Option<std::process::ExitStatus>> {
-    match child_arc.lock() {
-        Ok(mut child) => match child.try_wait() {
-            Ok(Some(status)) => Some(Some(status)),
-            Ok(None) => None,
-            Err(_) => Some(None),
-        },
-        Err(_) => Some(None),
-    }
-}
-
-/// Background polling loop that syncs playback progress, pause state, SponsorBlock auto-skip,
-/// and auto-next from a live MPV IPC pipe. Never tears down GUI transport controls while the
-/// MPV OS process is still running.
-#[allow(clippy::too_many_arguments)]
-fn spawn_mpv_ipc_sync_loop(
-    state: Arc<Mutex<AppState>>,
-    audio_tx: Sender<PlayerCommand>,
-    ctx: egui::Context,
-    child_arc: Arc<Mutex<std::process::Child>>,
-    pipe_path: String,
-    video_id: String,
-    initial_target: String,
-    title: String,
-    channel_title: Option<String>,
-    thumbnail_url: Option<String>,
-) {
-    tokio::spawn(async move {
-        let ipc = youtube_client_lib::MpvIpcClient::new(pipe_path.clone());
-        let mut last_save = std::time::Instant::now();
-        let mut eof_dispatched = false;
-
-        // Wait for MPV to finish script initialization and open its IPC server,
-        // exiting early only if another session replaced this pipe or the MPV process exited.
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let still_active = lock_state(&state).player_state.mpv_pipe_path.as_deref()
-                == Some(pipe_path.as_str());
-            if !still_active {
-                return;
-            }
-            if let Some(exit_opt) = poll_child_exit(&child_arc) {
-                handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
-                return;
-            }
-            if ipc.poll_snapshot().is_ok() {
-                break;
-            }
-        }
-
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-            let still_active = lock_state(&state).player_state.mpv_pipe_path.as_deref()
-                == Some(pipe_path.as_str());
-            if !still_active {
-                return;
-            }
-
-            if let Some(exit_opt) = poll_child_exit(&child_arc) {
-                handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
-                return;
-            }
-
-            match ipc.poll_snapshot() {
-                Ok(snap) => {
-                    let pos_opt = snap.time_pos;
-                    let dur_opt = snap.duration;
-                    let paused_opt = snap.paused;
-                    let eof = snap.eof_reached.unwrap_or(false);
-                    let mpv_path = snap.path;
-
-                    let active_vid = lock_state(&state)
-                        .player_state
-                        .current_video_id
-                        .clone()
-                        .unwrap_or_else(|| video_id.clone());
-
-                    // Ignore transient property reads from the outgoing track while `loadfile` is switching media
-                    if let Some(ref loaded_path) = mpv_path {
-                        let matches_initial =
-                            active_vid == video_id && loaded_path == &initial_target;
-                        if !matches_initial && !loaded_path.contains(&active_vid) {
-                            continue;
-                        }
-                    }
-
-                    let mut pending_seek_target: Option<f64> = None;
-                    let mut sb_seek_target: Option<f64> = None;
-                    let mut dispatch_next = false;
-
-                    {
-                        let mut s = lock_state(&state);
-                        if let Some(mut pos) = pos_opt {
-                            s.player_state.mpv_stream_failures = 0;
-                            if let Some((ref seek_vid, target_sec)) =
-                                s.player_state.pending_mpv_seek
-                            {
-                                if seek_vid == &active_vid {
-                                    pending_seek_target = Some(target_sec);
-                                    pos = target_sec;
-                                }
-                            }
-                            s.player_state.position_secs = pos as f32;
-                        }
-                        if let Some(dur) = dur_opt {
-                            s.player_state.duration_secs = dur as f32;
-                        }
-                        if let Some(paused) = paused_opt {
-                            s.player_state.playing = !paused;
-                        }
-
-                        // Live SponsorBlock auto-skip over MPV IPC
-                        if pos_opt.is_some() && !eof && pending_seek_target.is_none() {
-                            let cur_pos = s.player_state.position_secs as f64;
-                            let sb_hit = s.sponsor_segments.get(&active_vid).and_then(|segs| {
-                                segs.iter()
-                                    .find(|seg| {
-                                        cur_pos >= seg.start_secs
-                                            && cur_pos < (seg.end_secs - 0.5)
-                                            && seg.end_secs > seg.start_secs
-                                    })
-                                    .map(|seg| {
-                                        (seg.category.display_name().to_string(), seg.end_secs)
-                                    })
-                            });
-                            if let Some((cat_name, end_secs)) = sb_hit {
-                                s.player_state.position_secs = end_secs as f32;
-                                sb_seek_target = Some(end_secs);
-                                s.set_toast(format!("🛡 SponsorBlock skipped {cat_name}"), false);
-                            }
-                        }
-
-                        let pos = s.player_state.position_secs;
-                        let dur = s.player_state.duration_secs;
-                        let cur_title = if !s.player_state.current_title.is_empty() {
-                            Some(s.player_state.current_title.clone())
-                        } else {
-                            Some(title.clone())
-                        };
-                        let (cur_channel, cur_thumb) = if let Some(q) =
-                            s.queue.current().filter(|q| q.video_id == active_vid)
-                        {
-                            (
-                                Some(q.channel_title.clone()).filter(|c| !c.is_empty()),
-                                Some(q.thumbnail_url.clone()).filter(|t| !t.is_empty()),
-                            )
-                        } else if active_vid == video_id {
-                            (channel_title.clone(), thumbnail_url.clone())
-                        } else {
-                            (None, None)
-                        };
-
-                        s.record_playback_progress(
-                            active_vid.clone(),
-                            pos,
-                            dur,
-                            cur_title,
-                            cur_channel,
-                            cur_thumb,
-                        );
-                        if pos > 5.0 && last_save.elapsed() > std::time::Duration::from_secs(3) {
-                            last_save = std::time::Instant::now();
-                            s.save_playback_positions();
-                        }
-
-                        if !eof && pos_opt.is_some() {
-                            eof_dispatched = false;
-                        }
-
-                        let playing_from_queue =
-                            s.queue.current().is_some_and(|q| q.video_id == active_vid);
-                        if eof
-                            && !eof_dispatched
-                            && playing_from_queue
-                            && (!s.queue.is_empty()
-                                || s.queue.repeat_mode() != youtube_client_lib::RepeatMode::Off)
-                        {
-                            eof_dispatched = true;
-                            dispatch_next = true;
-                        }
-                    }
-
-                    if let Some(seek_sec) = pending_seek_target {
-                        if ipc.seek_absolute(seek_sec).is_ok() {
-                            let mut s = lock_state(&state);
-                            if s.player_state
-                                .pending_mpv_seek
-                                .as_ref()
-                                .is_some_and(|(v, _)| v == &active_vid)
-                            {
-                                s.player_state.pending_mpv_seek = None;
-                            }
-                        }
-                    } else if let Some(seek_sec) = sb_seek_target {
-                        let _ = ipc.seek_absolute(seek_sec);
-                    }
-
-                    ctx.request_repaint();
-                    if dispatch_next {
-                        handle_playback_action(
-                            &PendingAction::PlayNextInQueue,
-                            &state,
-                            &audio_tx,
-                            &ctx,
-                        );
-                    }
-                }
-                Err(_) => {
-                    // Only tear down the session if the OS confirms the MPV process actually exited;
-                    // never close the GUI transport dock on transient pipe hiccups while MPV is still alive!
-                    if let Some(exit_opt) = poll_child_exit(&child_arc) {
-                        handle_mpv_process_exit(&state, &audio_tx, &ctx, &pipe_path, exit_opt);
-                        return;
-                    }
-                }
-            }
-        }
-    });
-}
-
-/// Prune temporary audio stream cache directory to keep at most `max_files` recent files
-/// and remove any leftover `.part`, `.ytdl`, or 0-byte files.
-fn prune_temp_audio_cache(cache_dir: &std::path::Path, max_files: usize) {
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return;
-    };
-
-    let mut media_files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_file() {
-            continue;
-        }
-        let path = entry.path();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.len() == 0
-            || ext.eq_ignore_ascii_case("part")
-            || ext.eq_ignore_ascii_case("ytdl")
-            || ext.eq_ignore_ascii_case("temp")
-        {
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        if ext.eq_ignore_ascii_case("mp3") || ext.eq_ignore_ascii_case("m4a") {
-            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            media_files.push((path, mtime));
-        }
-    }
-
-    if media_files.len() > max_files {
-        media_files.sort_by_key(|(_, mtime)| *mtime);
-        let to_remove = media_files.len() - max_files;
-        for (old_path, _) in media_files.into_iter().take(to_remove) {
-            let _ = std::fs::remove_file(old_path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet, VecDeque};
 
     fn make_test_state() -> Arc<Mutex<AppState>> {
         let tmp = std::env::temp_dir().join(format!(
@@ -2138,59 +1696,7 @@ mod tests {
             std::process::id(),
             youtube_client_lib::utils::now_unix_secs()
         ));
-        let _ = std::fs::create_dir_all(&tmp);
-        Arc::new(Mutex::new(AppState {
-            subscriptions: None,
-            new_videos: None,
-            cleared_video_ids: HashSet::new(),
-            watched_video_ids: HashSet::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_lru: VecDeque::new(),
-            current_view: crate::types::View::Subscriptions,
-            view_history: Vec::new(),
-            logging_in: false,
-            login_error: None,
-            downloads: HashMap::new(),
-            download_metadata: HashMap::new(),
-            download_cancel_tokens: HashMap::new(),
-            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
-            library_items: Vec::new(),
-            player_state: crate::types::PlayerState::default(),
-            playlists: None,
-            playlist_action_status: None,
-            downloads_dir: tmp.clone(),
-            log_file: tmp.join("test.log"),
-            cleared_videos_path: tmp.join("cleared.json"),
-            watched_videos_path: tmp.join("watched.json"),
-            playback_positions_path: tmp.join("positions.json"),
-            playback_positions: HashMap::new(),
-            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
-            quota_path: tmp.join("quota.json"),
-            mock_backend: None,
-            cached_backend: None,
-            toast: None,
-            sponsor_segments: HashMap::new(),
-            dearrow_titles: HashMap::new(),
-            transcripts: HashMap::new(),
-            related_videos: HashMap::new(),
-            recent_searches: VecDeque::new(),
-            last_dismissed_video: None,
-            audio_cancel_token: None,
-            queue: youtube_client_lib::PlaybackQueue::new(),
-            queue_path: tmp.join("queue.json"),
-            bookmarks: youtube_client_lib::BookmarkStore::default(),
-            bookmarks_path: tmp.join("bookmarks.json"),
-            sleep_timer_deadline: None,
-            show_queue_drawer: false,
-            pending_auto_action: None,
-            active_theme: "dark".into(),
-            active_profile: "default".into(),
-            channel_speeds: HashMap::new(),
-            last_feed_refresh: None,
-            distraction_free_mode: false,
-            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
-            pro: crate::types::ProClientState::default(),
-        }))
+        AppState::new_test(tmp)
     }
 
     fn exit_status_with_code(code: i32) -> std::process::ExitStatus {

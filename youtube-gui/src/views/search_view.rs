@@ -94,12 +94,13 @@ pub fn render_search_view(
         )
     };
 
+    let pal = crate::theme::palette(ui);
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("🔍 Search YouTube")
                 .size(22.0)
                 .strong()
-                .color(egui::Color32::WHITE),
+                .color(pal.text_primary),
         );
         ui.add_space(16.0);
         let response = ui.add(
@@ -513,23 +514,18 @@ pub fn render_search_view(
                         }
 
                         if let Some(tok) = next_page_token {
-                            ui.add_space(8.0);
-                            ui.vertical_centered(|ui| {
-                                if loading_more {
-                                    ui.spinner();
-                                    ui.label("Loading more results...");
-                                } else if ui
-                                    .button(egui::RichText::new("⬇ Load More Results").strong())
-                                    .clicked()
-                                {
-                                    action = Some(PendingAction::LoadMoreSearchResults {
-                                        query: search_query.trim().to_string(),
-                                        filter: Some(filter_state.to_search_filter()),
-                                        page_token: tok,
-                                    });
-                                }
-                            });
-                            ui.add_space(12.0);
+                            if crate::views::render_load_more_footer(
+                                ui,
+                                loading_more,
+                                "Loading more results...",
+                                "⬇ Load More Results",
+                            ) {
+                                action = Some(PendingAction::LoadMoreSearchResults {
+                                    query: search_query.trim().to_string(),
+                                    filter: Some(filter_state.to_search_filter()),
+                                    page_token: tok,
+                                });
+                            }
                         }
                     });
             }

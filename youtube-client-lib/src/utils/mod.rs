@@ -13,6 +13,7 @@ pub mod formatting;
 pub mod library_scanner;
 pub mod logging;
 pub mod persistence;
+pub mod process;
 pub mod ryd;
 pub mod validation;
 
@@ -20,6 +21,7 @@ pub use formatting::*;
 pub use library_scanner::*;
 pub use logging::*;
 pub use persistence::*;
+pub use process::*;
 pub use ryd::*;
 pub use validation::*;
 

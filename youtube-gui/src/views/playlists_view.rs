@@ -34,12 +34,13 @@ pub fn render_playlists_view(
         .data_mut(|d| d.get_temp::<bool>(edit_focus_id))
         .unwrap_or(false);
 
+    let pal = crate::theme::palette(ui);
     ui.horizontal(|ui| {
         ui.heading(
             egui::RichText::new("📂 Your Playlists")
                 .size(22.0)
                 .strong()
-                .color(egui::Color32::WHITE),
+                .color(pal.text_primary),
         );
         if let Some(Ok(lists)) = playlists {
             ui.add_space(6.0);
@@ -491,21 +492,16 @@ pub fn render_playlists_view(
                             )
                         };
                         if let Some(tok) = next_tok {
-                            ui.add_space(6.0);
-                            ui.vertical_centered(|ui| {
-                                if loading_more {
-                                    ui.spinner();
-                                    ui.label("Loading more playlists...");
-                                } else if ui
-                                    .button(egui::RichText::new("⬇ Load More Playlists").strong())
-                                    .clicked()
-                                {
-                                    action = Some(PendingAction::LoadMorePlaylists {
-                                        page_token: tok,
-                                    });
-                                }
-                            });
-                            ui.add_space(10.0);
+                            if crate::views::render_load_more_footer(
+                                ui,
+                                loading_more,
+                                "Loading more playlists...",
+                                "⬇ Load More Playlists",
+                            ) {
+                                action = Some(PendingAction::LoadMorePlaylists {
+                                    page_token: tok,
+                                });
+                            }
                         }
                     });
             }
@@ -525,63 +521,9 @@ pub fn render_playlists_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet, VecDeque};
 
     fn make_dummy_state() -> Arc<Mutex<AppState>> {
-        let tmp = std::env::temp_dir().join("yt_gui_playlists_view_test");
-        let _ = std::fs::create_dir_all(&tmp);
-        Arc::new(Mutex::new(AppState {
-            subscriptions: None,
-            new_videos: None,
-            cleared_video_ids: HashSet::new(),
-            watched_video_ids: HashSet::new(),
-            thumbnails: HashMap::new(),
-            thumbnail_lru: VecDeque::new(),
-            current_view: crate::types::View::Subscriptions,
-            view_history: Vec::new(),
-            logging_in: false,
-            login_error: None,
-            downloads: HashMap::new(),
-            download_metadata: HashMap::new(),
-            download_cancel_tokens: HashMap::new(),
-            download_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
-            library_items: Vec::new(),
-            player_state: crate::types::PlayerState::default(),
-            playlists: None,
-            playlist_action_status: None,
-            downloads_dir: tmp.clone(),
-            log_file: tmp.join("test.log"),
-            cleared_videos_path: tmp.join("cleared.json"),
-            watched_videos_path: tmp.join("watched.json"),
-            playback_positions_path: tmp.join("positions.json"),
-            playback_positions: HashMap::new(),
-            quota_tracker: Arc::new(youtube_client_lib::QuotaTracker::new()),
-            quota_path: tmp.join("quota.json"),
-            mock_backend: None,
-            cached_backend: None,
-            toast: None,
-            sponsor_segments: HashMap::new(),
-            dearrow_titles: HashMap::new(),
-            transcripts: HashMap::new(),
-            related_videos: HashMap::new(),
-            recent_searches: VecDeque::new(),
-            last_dismissed_video: None,
-            audio_cancel_token: None,
-            queue: youtube_client_lib::PlaybackQueue::new(),
-            queue_path: tmp.join("queue.json"),
-            bookmarks: youtube_client_lib::BookmarkStore::default(),
-            bookmarks_path: tmp.join("bookmarks.json"),
-            sleep_timer_deadline: None,
-            show_queue_drawer: false,
-            pending_auto_action: None,
-            active_theme: "dark".into(),
-            active_profile: "default".into(),
-            channel_speeds: HashMap::new(),
-            last_feed_refresh: None,
-            distraction_free_mode: false,
-            dep_health: youtube_client_lib::utils::DependencyHealth::default(),
-            pro: crate::types::ProClientState::default(),
-        }))
+        AppState::new_test(std::env::temp_dir().join("yt_gui_playlists_view_test"))
     }
 
     fn simulate_click(

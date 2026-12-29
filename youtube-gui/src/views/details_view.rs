@@ -54,7 +54,7 @@ pub fn render_details_view(
             egui::RichText::new("🎬 Video Details")
                 .size(22.0)
                 .strong()
-                .color(egui::Color32::WHITE),
+                .color(crate::theme::palette(ui).text_primary),
         );
         ui.add_space(16.0);
         if ui
@@ -237,7 +237,7 @@ pub fn render_details_view(
                     egui::RichText::new(display_title)
                         .size(18.0)
                         .strong()
-                        .color(egui::Color32::WHITE),
+                        .color(crate::theme::palette(ui).text_primary),
                 )
                 .on_hover_text(format!("Video ID: {}", video.id));
                 if dearrow_title.is_some() {
@@ -564,141 +564,48 @@ pub fn render_details_view(
 
                         let is_this_media =
                             player_state.matches_video(&video.id, &video.title);
-                        if is_mp3 {
-                            let is_playing_audio = is_this_media
-                                && player_state.active_backend
-                                    == crate::types::ActiveBackend::InternalAudio
-                                && player_state.is_audio_loaded();
-                            if is_playing_audio {
-                                if ui
-                                    .button(
-                                        egui::RichText::new("⏹ Stop Audio")
-                                            .color(egui::Color32::from_rgb(255, 100, 100))
-                                            .strong(),
-                                    )
-                                    .clicked()
-                                {
-                                    action = Some(PendingAction::MpvQuit);
-                                }
-                            } else if is_this_media && player_state.is_video_active() {
+                        let is_playing_local_audio = is_mp3
+                            && is_this_media
+                            && player_state.active_backend
+                                == crate::types::ActiveBackend::InternalAudio
+                            && player_state.is_audio_loaded();
+                        let is_playing_video = is_this_media && player_state.is_video_active();
+                        if is_playing_local_audio || is_playing_video {
+                            let (lbl, tip) = if is_playing_local_audio {
+                                ("⏹ Stop Audio", "Stop local audio playback")
+                            } else {
+                                ("⏹ Stop Video", "Stop video playback and close media player")
+                            };
                             if ui
                                 .button(
-                                    egui::RichText::new("⏹ Stop Video")
+                                    egui::RichText::new(lbl)
                                         .color(egui::Color32::from_rgb(255, 100, 100))
                                         .strong(),
                                 )
-                                .on_hover_text("Stop video playback and close media player")
+                                .on_hover_text(tip)
                                 .clicked()
                             {
                                 action = Some(PendingAction::MpvQuit);
                             }
-                        } else if let Some(prog) = &playback_progress {
-                                if prog.position_secs > 5.0 {
-                                    let mins = (prog.position_secs / 60.0).floor() as u64;
-                                    let secs = (prog.position_secs % 60.0).floor() as u64;
-                                    if ui
-                                        .button(
-                                            egui::RichText::new(format!(
-                                                "▶ Resume Audio ({mins:02}:{secs:02})"
-                                            ))
-                                            .color(egui::Color32::from_rgb(100, 255, 100))
-                                            .strong(),
-                                        )
-                                        .clicked()
-                                    {
-                                        if let Some(path) = path_opt {
-                                            action = Some(PendingAction::PlayLocal {
-                                                path: path.clone(),
-                                                title: video.title.clone(),
-                                                video_id: Some(video.id.clone()),
-                                                start_secs: Some(prog.position_secs),
-                                            });
-                                        }
-                                    }
-                                    if ui
-                                        .button(
-                                            egui::RichText::new("↺ Start")
-                                                .color(egui::Color32::from_rgb(180, 220, 180)),
-                                        )
-                                        .clicked()
-                                    {
-                                        if let Some(path) = path_opt {
-                                            action = Some(PendingAction::PlayLocal {
-                                                path: path.clone(),
-                                                title: video.title.clone(),
-                                                video_id: Some(video.id.clone()),
-                                                start_secs: Some(0.0),
-                                            });
-                                        }
-                                    }
-                                } else if ui
+                        } else if let Some(path) = path_opt {
+                            let media_kind = if is_mp3 { "Audio" } else { "Video" };
+                            let make_local = |start_secs: Option<f32>| PendingAction::PlayLocal {
+                                path: path.clone(),
+                                title: video.title.clone(),
+                                video_id: Some(video.id.clone()),
+                                start_secs,
+                            };
+                            if let Some(prog) = playback_progress.as_ref().filter(|p| p.position_secs > 5.0) {
+                                let ts = youtube_client_lib::utils::format_time_mmss(prog.position_secs);
+                                if ui
                                     .button(
-                                        egui::RichText::new("▶ Play Local Audio")
+                                        egui::RichText::new(format!("▶ Resume {media_kind} ({ts})"))
                                             .color(egui::Color32::from_rgb(100, 255, 100))
                                             .strong(),
                                     )
                                     .clicked()
                                 {
-                                    if let Some(path) = path_opt {
-                                        action = Some(PendingAction::PlayLocal {
-                                            path: path.clone(),
-                                            title: video.title.clone(),
-                                            video_id: Some(video.id.clone()),
-                                            start_secs: None,
-                                        });
-                                    }
-                                }
-                            } else if ui
-                                .button(
-                                    egui::RichText::new("▶ Play Local Audio")
-                                        .color(egui::Color32::from_rgb(100, 255, 100))
-                                        .strong(),
-                                )
-                                .clicked()
-                            {
-                                if let Some(path) = path_opt {
-                                    action = Some(PendingAction::PlayLocal {
-                                        path: path.clone(),
-                                        title: video.title.clone(),
-                                        video_id: Some(video.id.clone()),
-                                        start_secs: None,
-                                    });
-                                }
-                            }
-                        } else if is_this_media && player_state.is_video_active() {
-                            if ui
-                                .button(
-                                    egui::RichText::new("⏹ Stop Video")
-                                        .color(egui::Color32::from_rgb(255, 100, 100))
-                                        .strong(),
-                                )
-                                .on_hover_text("Stop video playback and close media player")
-                                .clicked()
-                            {
-                                action = Some(PendingAction::MpvQuit);
-                            }
-                        } else if let Some(prog) = &playback_progress {
-                            if prog.position_secs > 5.0 {
-                                let mins = (prog.position_secs / 60.0).floor() as u64;
-                                let secs = (prog.position_secs % 60.0).floor() as u64;
-                                if ui
-                                    .button(
-                                        egui::RichText::new(format!(
-                                            "▶ Resume Video ({mins:02}:{secs:02})"
-                                        ))
-                                        .color(egui::Color32::from_rgb(100, 255, 100))
-                                        .strong(),
-                                    )
-                                    .clicked()
-                                {
-                                    if let Some(path) = path_opt {
-                                        action = Some(PendingAction::PlayLocal {
-                                            path: path.clone(),
-                                            title: video.title.clone(),
-                                            video_id: Some(video.id.clone()),
-                                            start_secs: Some(prog.position_secs),
-                                        });
-                                    }
+                                    action = Some(make_local(Some(prog.position_secs)));
                                 }
                                 if ui
                                     .button(
@@ -707,47 +614,17 @@ pub fn render_details_view(
                                     )
                                     .clicked()
                                 {
-                                    if let Some(path) = path_opt {
-                                        action = Some(PendingAction::PlayLocal {
-                                            path: path.clone(),
-                                            title: video.title.clone(),
-                                            video_id: Some(video.id.clone()),
-                                            start_secs: Some(0.0),
-                                        });
-                                    }
+                                    action = Some(make_local(Some(0.0)));
                                 }
                             } else if ui
                                 .button(
-                                    egui::RichText::new("▶ Play Local Video")
+                                    egui::RichText::new(format!("▶ Play Local {media_kind}"))
                                         .color(egui::Color32::from_rgb(100, 255, 100))
                                         .strong(),
                                 )
                                 .clicked()
                             {
-                                if let Some(path) = path_opt {
-                                    action = Some(PendingAction::PlayLocal {
-                                        path: path.clone(),
-                                        title: video.title.clone(),
-                                        video_id: Some(video.id.clone()),
-                                        start_secs: None,
-                                    });
-                                }
-                            }
-                        } else if ui
-                            .button(
-                                egui::RichText::new("▶ Play Local Video")
-                                    .color(egui::Color32::from_rgb(100, 255, 100))
-                                    .strong(),
-                            )
-                            .clicked()
-                        {
-                            if let Some(path) = path_opt {
-                                action = Some(PendingAction::PlayLocal {
-                                    path: path.clone(),
-                                    title: video.title.clone(),
-                                    video_id: Some(video.id.clone()),
-                                    start_secs: None,
-                                });
+                                action = Some(make_local(None));
                             }
                         }
                     }
@@ -797,8 +674,8 @@ pub fn render_details_view(
                     }
                     if ui
                         .button(
-                            egui::RichText::new("↺ Restart Stream")
-                                .color(egui::Color32::from_rgb(255, 180, 180)),
+                            egui::RichText::new("↺ Play from Start")
+                                .color(crate::theme::palette(ui).danger_soft),
                         )
                         .clicked()
                     {
@@ -806,15 +683,12 @@ pub fn render_details_view(
                     }
                 } else if let Some(prog) = &playback_progress {
                     if prog.position_secs > 5.0 {
-                        let mins = (prog.position_secs / 60.0).floor() as u64;
-                        let secs = (prog.position_secs % 60.0).floor() as u64;
+                        let ts = youtube_client_lib::utils::format_time_mmss(prog.position_secs);
                         if ui
                             .button(
-                                egui::RichText::new(format!(
-                                    "📺 Resume Stream ({mins:02}:{secs:02})"
-                                ))
-                                .color(egui::Color32::from_rgb(255, 100, 100))
-                                .strong(),
+                                egui::RichText::new(format!("▶ Resume ({ts})"))
+                                    .color(crate::theme::palette(ui).danger)
+                                    .strong(),
                             )
                             .clicked()
                         {
@@ -822,8 +696,8 @@ pub fn render_details_view(
                         }
                         if ui
                             .button(
-                                egui::RichText::new("↺ Stream Start")
-                                    .color(egui::Color32::from_rgb(255, 180, 180)),
+                                egui::RichText::new("↺ Play from Start")
+                                    .color(crate::theme::palette(ui).danger_soft),
                             )
                             .clicked()
                         {
@@ -831,8 +705,8 @@ pub fn render_details_view(
                         }
                     } else if ui
                         .button(
-                            egui::RichText::new("📺 Stream Video")
-                                .color(egui::Color32::from_rgb(255, 100, 100))
+                            egui::RichText::new("▶ Watch Video")
+                                .color(crate::theme::palette(ui).danger)
                                 .strong(),
                         )
                         .clicked()
@@ -841,8 +715,8 @@ pub fn render_details_view(
                     }
                 } else if ui
                     .button(
-                        egui::RichText::new("📺 Stream Video")
-                            .color(egui::Color32::from_rgb(255, 100, 100))
+                        egui::RichText::new("▶ Watch Video")
+                            .color(crate::theme::palette(ui).danger)
                             .strong(),
                     )
                     .clicked()

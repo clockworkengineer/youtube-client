@@ -57,16 +57,13 @@ pub async fn stream_audio_rodio(
 
     let url = format!("https://www.youtube.com/watch?v={video_id}");
     let ytdlp_bin = crate::tool_manager::resolve_managed_or_system_tool("yt-dlp");
-    let mut cmd = tokio::process::Command::new(ytdlp_bin);
+    let mut cmd = crate::utils::hidden_tokio_command(ytdlp_bin);
     cmd.arg("-f")
         .arg("bestaudio")
         .arg("-o")
         .arg("-")
         .arg("--")
         .arg(&url);
-
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
     let mut child = cmd
         .stdout(std::process::Stdio::piped())

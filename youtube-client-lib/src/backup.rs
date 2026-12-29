@@ -409,7 +409,7 @@ mod tests {
         let path = tmp.path().join("workspace_backup.json");
 
         let mut backup = WorkspaceBackup {
-            version: "0.3.0".into(),
+            version: "0.4.0".into(),
             exported_at_unix: 1700000000,
             config: Config {
                 theme: Some("catppuccin".into()),

@@ -4,6 +4,17 @@ All notable changes to the `youtube-client` workspace are documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Native Theater Stage, Fast Stream Prefetch, UI Overhaul & SOLID/DRY Hardening
+
+### Added
+- **Native Win32 Theater Stage (`youtube-gui`, `youtube-client-lib`)**: Embedded MPV directly inside a dedicated Theater Stage window (`--wid`) with Picture-in-Picture, borderless layout, and thread-safe Win32 window lifecycle.
+- **Fast Video Startup via Direct Stream Prefetching**: Pre-resolves `googlevideo.com` direct stream URLs in the background when opening Video Details and for the next queued track, launching MPV with `--ytdl=no` and `--audio-file` (~3s startup vs ~15s cold `yt-dlp` startup) with automatic cache eviction on error.
+- **Nielsen 10-Heuristic UI Refactor**: Unified navigation bar with breadcrumbs, search popover, undo toasts, confirmation dialogs, 6-tab validated Settings, expanded `diagnose_error()` recovery hints, and searchable Help Center.
+- **Cookies & Playback Diagnostics**: Added `scripts/setup-cookies.ps1`, IPv4 forcing (`force-ipv4`), H.264 (`avc1`) codec preference over broken VP9-in-HLS, deferred IPC seek retry for History Resume, and documentation for YouTube bot-check / Windows DPAPI cookies.
+
+### Changed
+- Completed full DRY and SOLID refactor across workspace crates (`GuiServices` DIP container, `ActionDispatcher` OCP registry, `StageEmbedder` LSP trait, `read_json_or_default`, `utils/process.rs`, and split playback IPC/diagnostics handlers).
+
 ## [0.3.0] - Local Privacy Mode, Market Leader Suite, DRY & SOLID Architecture, Test Coverage Expansion
 
 ### Added

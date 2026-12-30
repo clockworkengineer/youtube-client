@@ -5,6 +5,89 @@
 
 use std::path::Path;
 
+/// Progressive-disclosure interface complexity tier for the desktop GUI.
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UiComplexity {
+    /// Clean, distraction-free core experience (Subscriptions, New Videos, Playlists, Settings, Help).
+    Basic,
+    /// Balanced everyday experience (default): adds Library, Downloads, History, groups, table view, and playback/download options.
+    #[default]
+    Moderate,
+    /// Full power-user mode: exposes Command Palette, Shortcuts modal, Mini-Player, Multi-Profile Workspaces, Invidious/Proxy/SponsorBlock fine-tuning, and Backup/Diagnostics tools.
+    Expert,
+}
+
+impl UiComplexity {
+    /// All supported tiers in ascending order of complexity.
+    pub const ALL: [Self; 3] = [Self::Basic, Self::Moderate, Self::Expert];
+
+    /// Numeric complexity rank (`0 = Basic`, `1 = Moderate`, `2 = Expert`).
+    pub const fn level(self) -> u8 {
+        match self {
+            Self::Basic => 0,
+            Self::Moderate => 1,
+            Self::Expert => 2,
+        }
+    }
+
+    /// Returns `true` if `self` is at least as complex as `min`.
+    pub const fn at_least(self, min: Self) -> bool {
+        self.level() >= min.level()
+    }
+
+    /// Canonical lowercase configuration value (`"basic"`, `"moderate"`, `"expert"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Moderate => "moderate",
+            Self::Expert => "expert",
+        }
+    }
+
+    /// Human-readable display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::Moderate => "Moderate",
+            Self::Expert => "Expert",
+        }
+    }
+
+    /// Short icon + label badge for UI selectors.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Basic => "🌱 Basic",
+            Self::Moderate => "⚖ Moderate",
+            Self::Expert => "🔧 Expert",
+        }
+    }
+
+    /// Concise explanation shown in Settings and tooltips.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Basic => {
+                "Streamlined essentials: Subscriptions, New Videos, Playlists, and core playback settings."
+            }
+            Self::Moderate => {
+                "Balanced everyday tools: adds Library, Downloads, History, Table View, groups, and SponsorBlock."
+            }
+            Self::Expert => {
+                "All power-user features: Command Palette, Mini-Player, Multi-Profile Workspaces, Invidious mirrors, Proxy, and Backup tools."
+            }
+        }
+    }
+
+    /// Parse a saved configuration string (defaults to [`UiComplexity::Moderate`]).
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "basic" | "simple" => Self::Basic,
+            "expert" | "advanced" => Self::Expert,
+            _ => Self::Moderate,
+        }
+    }
+}
+
 /// Application configuration settings loaded from `private_config.json` or `config.json`.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, Default)]
 pub struct Config {
@@ -62,6 +145,9 @@ pub struct Config {
     pub proxy_url: Option<String>,
     /// GUI visual theme preset ("dark", "light", "oled", "catppuccin")
     pub theme: Option<String>,
+    /// GUI progressive-disclosure complexity tier ("basic", "moderate", "expert")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_complexity: Option<String>,
     /// Optional bandwidth rate limit for downloads (e.g. "5M", "500K")
     pub download_rate_limit: Option<String>,
     /// Optional list of Invidious failover mirror URLs
@@ -111,6 +197,7 @@ pub struct PlaybackConfig {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiConfig {
     pub theme: String,
+    pub ui_complexity: UiComplexity,
     pub distraction_free_mode: bool,
     pub hide_shorts: bool,
     pub blocked_keywords: Vec<String>,
@@ -185,10 +272,19 @@ impl Config {
         }
     }
 
+    /// Resolved GUI complexity tier (defaults to [`UiComplexity::Moderate`]).
+    pub fn ui_complexity_tier(&self) -> UiComplexity {
+        self.ui_complexity
+            .as_deref()
+            .map(UiComplexity::parse)
+            .unwrap_or_default()
+    }
+
     /// Project only GUI appearance and window geometry settings.
     pub fn ui_config(&self) -> UiConfig {
         UiConfig {
             theme: self.theme.clone().unwrap_or_else(|| "dark".to_string()),
+            ui_complexity: self.ui_complexity_tier(),
             distraction_free_mode: self.distraction_free_mode.unwrap_or(false),
             hide_shorts: self.hide_shorts.unwrap_or(false),
             blocked_keywords: self.blocked_keywords.clone().unwrap_or_default(),
@@ -473,6 +569,7 @@ impl Config {
                 .or(fallback.sponsorblock_remove_downloads),
             proxy_url: self.proxy_url.or(fallback.proxy_url),
             theme: self.theme.or(fallback.theme),
+            ui_complexity: self.ui_complexity.or(fallback.ui_complexity),
             download_rate_limit: self.download_rate_limit.or(fallback.download_rate_limit),
             invidious_instances: self.invidious_instances.or(fallback.invidious_instances),
             active_profile: self.active_profile.or(fallback.active_profile),
@@ -670,4 +767,32 @@ pub fn resolve_api_key(opt_api_key: Option<String>, config_path: Option<&Path>) 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod ui_complexity_tests {
+    use super::*;
+
+    #[test]
+    fn test_ui_complexity_parsing_and_ordering() {
+        assert_eq!(UiComplexity::default(), UiComplexity::Moderate);
+        assert_eq!(UiComplexity::parse("basic"), UiComplexity::Basic);
+        assert_eq!(UiComplexity::parse("BASIC"), UiComplexity::Basic);
+        assert_eq!(UiComplexity::parse("moderate"), UiComplexity::Moderate);
+        assert_eq!(UiComplexity::parse("expert"), UiComplexity::Expert);
+        assert_eq!(UiComplexity::parse("unknown"), UiComplexity::Moderate);
+
+        assert!(UiComplexity::Basic.at_least(UiComplexity::Basic));
+        assert!(!UiComplexity::Basic.at_least(UiComplexity::Moderate));
+        assert!(UiComplexity::Moderate.at_least(UiComplexity::Basic));
+        assert!(UiComplexity::Moderate.at_least(UiComplexity::Moderate));
+        assert!(!UiComplexity::Moderate.at_least(UiComplexity::Expert));
+        assert!(UiComplexity::Expert.at_least(UiComplexity::Expert));
+
+        let mut cfg = Config::default();
+        assert_eq!(cfg.ui_complexity_tier(), UiComplexity::Moderate);
+        cfg.ui_complexity = Some("basic".into());
+        assert_eq!(cfg.ui_complexity_tier(), UiComplexity::Basic);
+        assert_eq!(cfg.ui_config().ui_complexity, UiComplexity::Basic);
+    }
 }

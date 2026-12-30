@@ -14,6 +14,7 @@ pub fn handle_settings_action(action: &PendingAction, state: &Arc<Mutex<AppState
 
             let mut s_lock = lock_state(state);
             s_lock.active_theme = update.theme.clone();
+            s_lock.ui_complexity = update.ui_complexity;
             s_lock.distraction_free_mode = update.distraction_free_mode;
             if let Some(ref d) = update.downloads_dir {
                 s_lock.downloads_dir = PathBuf::from(d);
@@ -22,6 +23,21 @@ pub fn handle_settings_action(action: &PendingAction, state: &Arc<Mutex<AppState
                 s_lock.cached_backend = None;
             }
             s_lock.set_toast("Settings saved successfully!", false);
+            true
+        }
+        PendingAction::SetUiComplexity(tier) => {
+            let config_store = lock_state(state).services.config_store.clone();
+            let mut config = config_store.load();
+            config.ui_complexity = Some(tier.as_str().to_string());
+            let _ = config_store.save(&config);
+
+            let mut s_lock = lock_state(state);
+            s_lock.ui_complexity = *tier;
+            if *tier == youtube_client_lib::UiComplexity::Basic {
+                s_lock.pro.show_sidebar = false;
+                s_lock.show_queue_drawer = false;
+            }
+            s_lock.set_toast(format!("Interface mode set to {}", tier.label()), false);
             true
         }
         PendingAction::UpdateYtDlp => {

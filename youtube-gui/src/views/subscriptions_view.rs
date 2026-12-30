@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use youtube_client_lib::Subscription;
 
 use crate::theme::palette;
-use crate::types::{AppState, PendingAction};
+use crate::types::{AppState, PendingAction, lock_state};
 use crate::views::{get_or_fetch_thumbnail, render_error_banner};
+use youtube_client_lib::UiComplexity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum SubsViewMode {
@@ -88,6 +89,11 @@ pub fn render_subscriptions_view(
         .unwrap_or_default();
 
     let pal = palette(ui);
+    let complexity = lock_state(state).ui_complexity;
+    if !complexity.at_least(UiComplexity::Moderate) {
+        view_mode = SubsViewMode::List;
+        selected_group.clear();
+    }
 
     ui.horizontal(|ui| {
         ui.heading(
@@ -112,48 +118,53 @@ pub fn render_subscriptions_view(
         {
             action = Some(PendingAction::RetrySubscriptions);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .selectable_label(view_mode == SubsViewMode::Table, "▦ Table")
-                .on_hover_text("Display subscriptions as a compact sortable table")
-                .clicked()
-            {
-                view_mode = SubsViewMode::Table;
-            }
-            if ui
-                .selectable_label(view_mode == SubsViewMode::List, "☰ List")
-                .on_hover_text("Display subscriptions as detailed cards")
-                .clicked()
-            {
-                view_mode = SubsViewMode::List;
-            }
-        });
+        if complexity.at_least(UiComplexity::Moderate) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .selectable_label(view_mode == SubsViewMode::Table, "▦ Table")
+                    .on_hover_text("Display subscriptions as a compact sortable table")
+                    .clicked()
+                {
+                    view_mode = SubsViewMode::Table;
+                }
+                if ui
+                    .selectable_label(view_mode == SubsViewMode::List, "☰ List")
+                    .on_hover_text("Display subscriptions as detailed cards")
+                    .clicked()
+                {
+                    view_mode = SubsViewMode::List;
+                }
+            });
+        }
     });
     ui.add_space(8.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.label("➕ Add Channel:");
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut sub_url_input)
-                .hint_text("Paste channel URL, @handle, or UC... ID...")
-                .desired_width(260.0),
-        );
-        let can_sub = !sub_url_input.trim().is_empty();
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_sub;
-        if (ui
-            .add_enabled(can_sub, egui::Button::new("➕ Subscribe"))
-            .on_hover_text("Subscribe by YouTube channel URL, @handle, or Channel ID")
-            .clicked()
-            || enter)
-            && can_sub
-        {
-            action = Some(PendingAction::SubscribeByUrl {
-                input: sub_url_input.trim().to_string(),
-            });
-            sub_url_input.clear();
-        }
-    });
-    ui.add_space(6.0);
+    if complexity.at_least(UiComplexity::Moderate) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("➕ Add Channel:");
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut sub_url_input)
+                    .hint_text("Paste channel URL, @handle, or UC... ID...")
+                    .desired_width(260.0),
+            );
+            let can_sub = !sub_url_input.trim().is_empty();
+            let enter =
+                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_sub;
+            if (ui
+                .add_enabled(can_sub, egui::Button::new("➕ Subscribe"))
+                .on_hover_text("Subscribe by YouTube channel URL, @handle, or Channel ID")
+                .clicked()
+                || enter)
+                && can_sub
+            {
+                action = Some(PendingAction::SubscribeByUrl {
+                    input: sub_url_input.trim().to_string(),
+                });
+                sub_url_input.clear();
+            }
+        });
+        ui.add_space(6.0);
+    }
 
     ui.horizontal_wrapped(|ui| {
         ui.label("🔎 Filter:");
@@ -170,29 +181,31 @@ pub fn render_subscriptions_view(
         {
             filter_input.clear();
         }
-        ui.separator();
-        ui.label("📁 Group:");
-        if ui
-            .selectable_label(selected_group.is_empty(), "All")
-            .clicked()
-        {
-            selected_group.clear();
-        }
-        for g in &groups {
-            if ui.selectable_label(selected_group == *g, g).clicked() {
-                selected_group = g.clone();
+        if complexity.at_least(UiComplexity::Moderate) {
+            ui.separator();
+            ui.label("📁 Group:");
+            if ui
+                .selectable_label(selected_group.is_empty(), "All")
+                .clicked()
+            {
+                selected_group.clear();
             }
-        }
-        ui.add(
-            egui::TextEdit::singleline(&mut new_group_input)
-                .hint_text("New group...")
-                .desired_width(100.0),
-        );
-        if !new_group_input.trim().is_empty() && ui.small_button("+ Add").clicked() {
-            action = Some(PendingAction::CreateChannelGroup {
-                name: new_group_input.trim().to_string(),
-            });
-            new_group_input.clear();
+            for g in &groups {
+                if ui.selectable_label(selected_group == *g, g).clicked() {
+                    selected_group = g.clone();
+                }
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut new_group_input)
+                    .hint_text("New group...")
+                    .desired_width(100.0),
+            );
+            if !new_group_input.trim().is_empty() && ui.small_button("+ Add").clicked() {
+                action = Some(PendingAction::CreateChannelGroup {
+                    name: new_group_input.trim().to_string(),
+                });
+                new_group_input.clear();
+            }
         }
     });
 
@@ -270,13 +283,19 @@ pub fn render_subscriptions_view(
             } else {
                 match view_mode {
                     SubsViewMode::List => {
+                        let visible_groups: &[String] =
+                            if complexity.at_least(UiComplexity::Moderate) {
+                                &groups
+                            } else {
+                                &[]
+                            };
                         if let Some(act) = render_subscriptions_list(
                             state,
                             http_client,
                             ui,
                             ctx,
                             &filtered_subs,
-                            &groups,
+                            visible_groups,
                         ) {
                             action = Some(act);
                         }

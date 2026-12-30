@@ -4,6 +4,7 @@ use crate::ui::ConfirmModalRequest;
 use crate::ui::design_system::{inline_field_error, view_header};
 use crate::views::help_badge;
 use eframe::egui;
+use youtube_client_lib::UiComplexity;
 
 pub const SETTINGS_TABS: &[(&str, &str)] = &[
     ("🎨", "General"),
@@ -13,6 +14,15 @@ pub const SETTINGS_TABS: &[(&str, &str)] = &[
     ("🍪", "Accounts & Cookies"),
     ("📦", "Backup & Tools"),
 ];
+
+/// Minimum [`UiComplexity`] tier required to display a given Settings tab index.
+pub const fn settings_tab_min_complexity(tab_idx: usize) -> UiComplexity {
+    match tab_idx {
+        0 | 1 | 4 => UiComplexity::Basic,
+        2 | 3 => UiComplexity::Moderate,
+        _ => UiComplexity::Expert,
+    }
+}
 
 pub struct SettingsFormState {
     pub player_path: String,
@@ -39,6 +49,7 @@ pub struct SettingsFormState {
     pub sponsorblock_remove_downloads: bool,
     pub proxy_url: String,
     pub theme: String,
+    pub ui_complexity: UiComplexity,
     pub active_tab: usize,
     pub filter_query: String,
     saved_snapshot: Option<SettingsUpdate>,
@@ -82,6 +93,11 @@ impl Default for SettingsFormState {
             sponsorblock_remove_downloads: config.sponsorblock_remove_downloads.unwrap_or(false),
             proxy_url: config.proxy_url.unwrap_or_default(),
             theme: config.theme.unwrap_or_else(|| "dark".to_string()),
+            ui_complexity: config
+                .ui_complexity
+                .as_deref()
+                .map(UiComplexity::parse)
+                .unwrap_or_default(),
             active_tab: 0,
             filter_query: String::new(),
             saved_snapshot: None,
@@ -132,6 +148,7 @@ impl SettingsFormState {
             sponsorblock_remove_downloads: self.sponsorblock_remove_downloads,
             proxy_url: non_empty(&self.proxy_url),
             theme: self.theme.clone(),
+            ui_complexity: self.ui_complexity,
         }
     }
 
@@ -180,6 +197,7 @@ impl SettingsFormState {
         self.sponsorblock_remove_downloads = snap.sponsorblock_remove_downloads;
         self.proxy_url = snap.proxy_url.unwrap_or_default();
         self.theme = snap.theme;
+        self.ui_complexity = snap.ui_complexity;
     }
 
     pub fn validate(&self) -> Vec<(&'static str, String)> {
@@ -251,6 +269,7 @@ impl SettingsFormState {
         self.sponsorblock_remove_downloads = false;
         self.proxy_url.clear();
         self.theme = "dark".to_string();
+        self.ui_complexity = UiComplexity::Moderate;
     }
 }
 
@@ -365,8 +384,25 @@ pub fn render_settings_view(
 
     ui.add_space(8.0);
 
+    let complexity = state.ui_complexity;
+    if form_state.ui_complexity != complexity
+        && form_state
+            .saved_snapshot
+            .as_ref()
+            .is_none_or(|s| s.ui_complexity == form_state.ui_complexity)
+    {
+        form_state.ui_complexity = complexity;
+        form_state.mark_saved();
+    }
+    if !complexity.at_least(settings_tab_min_complexity(form_state.active_tab)) {
+        form_state.active_tab = 0;
+    }
+
     ui.horizontal_wrapped(|ui| {
         for (idx, (icon, label)) in SETTINGS_TABS.iter().enumerate() {
+            if !complexity.at_least(settings_tab_min_complexity(idx)) {
+                continue;
+            }
             let selected =
                 form_state.filter_query.trim().is_empty() && form_state.active_tab == idx;
             if ui
@@ -377,14 +413,16 @@ pub fn render_settings_view(
                 form_state.filter_query.clear();
             }
         }
-        ui.add_space(10.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut form_state.filter_query)
-                .hint_text("🔍 Filter settings...")
-                .desired_width(160.0),
-        );
-        if !form_state.filter_query.is_empty() && ui.small_button("✖").clicked() {
-            form_state.filter_query.clear();
+        if complexity.at_least(UiComplexity::Moderate) {
+            ui.add_space(10.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut form_state.filter_query)
+                    .hint_text("🔍 Filter settings...")
+                    .desired_width(160.0),
+            );
+            if !form_state.filter_query.is_empty() && ui.small_button("✖").clicked() {
+                form_state.filter_query.clear();
+            }
         }
     });
 
@@ -395,6 +433,9 @@ pub fn render_settings_view(
     let fq = form_state.filter_query.trim().to_lowercase();
     let active_tab = form_state.active_tab;
     let show_section = |tab_idx: usize, keywords: &str| -> bool {
+        if !complexity.at_least(settings_tab_min_complexity(tab_idx)) {
+            return false;
+        }
         if fq.is_empty() {
             active_tab == tab_idx
         } else {
@@ -411,7 +452,59 @@ pub fn render_settings_view(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if show_section(0, "profile workspace switch create delete account") {
+            if show_section(0, "interface complexity basic moderate expert simple advanced ui mode") {
+                ui.group(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("🎚 Interface Complexity")
+                                    .strong()
+                                    .size(15.0),
+                            );
+                            help_badge(
+                                ui,
+                                "Control how many tabs, toolbars, and advanced options are shown across the app. Changes apply immediately.",
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for tier in UiComplexity::ALL {
+                                let selected = form_state.ui_complexity == tier;
+                                if ui
+                                    .selectable_label(selected, tier.badge())
+                                    .on_hover_text(tier.description())
+                                    .clicked()
+                                    && !selected
+                                {
+                                    form_state.ui_complexity = tier;
+                                    form_state.mark_saved();
+                                    action = Some(PendingAction::SetUiComplexity(tier));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(form_state.ui_complexity.description())
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                        );
+                        if !complexity.at_least(UiComplexity::Expert) {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Tip: Switch to Expert at any time to reveal all tabs and power-user tools.",
+                                )
+                                .small()
+                                .color(pal.text_muted),
+                            );
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+            }
+
+            if complexity.at_least(UiComplexity::Expert)
+                && show_section(0, "profile workspace switch create delete account")
+            {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -976,7 +1069,9 @@ pub fn render_settings_view(
             ui.add_space(12.0);
             }
 
-            if show_section(4, "quota api budget google cloud daily limit") {
+            if complexity.at_least(UiComplexity::Moderate)
+                && show_section(4, "quota api budget google cloud daily limit")
+            {
             ui.group(|ui| {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
@@ -1419,4 +1514,56 @@ pub fn render_settings_view(
     });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::lock_state;
+
+    #[test]
+    fn test_settings_tab_complexity_gating_and_set_ui_complexity_action() {
+        assert_eq!(settings_tab_min_complexity(0), UiComplexity::Basic);
+        assert_eq!(settings_tab_min_complexity(1), UiComplexity::Basic);
+        assert_eq!(settings_tab_min_complexity(2), UiComplexity::Moderate);
+        assert_eq!(settings_tab_min_complexity(3), UiComplexity::Moderate);
+        assert_eq!(settings_tab_min_complexity(4), UiComplexity::Basic);
+        assert_eq!(settings_tab_min_complexity(5), UiComplexity::Expert);
+
+        let state = AppState::new_test(std::env::temp_dir().join("youtube_gui_complexity_test"));
+        {
+            let mut s = lock_state(&state);
+            s.pro.show_sidebar = true;
+            s.show_queue_drawer = true;
+        }
+        let ctx = egui::Context::default();
+
+        assert!(crate::handlers::settings::handle_settings_action(
+            &PendingAction::SetUiComplexity(UiComplexity::Basic),
+            &state,
+        ));
+        {
+            let s = lock_state(&state);
+            assert_eq!(s.ui_complexity, UiComplexity::Basic);
+            assert!(!s.pro.show_sidebar);
+            assert!(!s.show_queue_drawer);
+            assert_eq!(
+                s.services.config_store.load().ui_complexity.as_deref(),
+                Some("basic")
+            );
+        }
+
+        // Switching to Basic while on Expert tab (5) should snap active_tab back to General (0)
+        let mut form = SettingsFormState {
+            active_tab: 5,
+            ..Default::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let s = lock_state(&state);
+                let _ = render_settings_view(ui, &mut form, &s);
+            });
+        });
+        assert_eq!(form.active_tab, 0);
+    }
 }

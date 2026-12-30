@@ -253,6 +253,7 @@ pub struct AppState {
     pub show_queue_drawer: bool,
     pub pending_auto_action: Option<PendingAction>,
     pub active_theme: String,
+    pub ui_complexity: youtube_client_lib::UiComplexity,
     pub active_profile: String,
     pub channel_speeds: HashMap<String, f32>,
     pub last_feed_refresh: Option<std::time::Instant>,
@@ -328,6 +329,7 @@ impl AppState {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".into(),
+            ui_complexity: youtube_client_lib::UiComplexity::Moderate,
             active_profile: "default".into(),
             channel_speeds: HashMap::new(),
             last_feed_refresh: None,
@@ -492,6 +494,7 @@ pub struct SettingsUpdate {
     pub sponsorblock_remove_downloads: bool,
     pub proxy_url: Option<String>,
     pub theme: String,
+    pub ui_complexity: youtube_client_lib::UiComplexity,
 }
 
 impl SettingsUpdate {
@@ -530,6 +533,7 @@ impl SettingsUpdate {
         config.sponsorblock_remove_downloads = Some(self.sponsorblock_remove_downloads);
         config.proxy_url = self.proxy_url.clone();
         config.theme = Some(self.theme.clone());
+        config.ui_complexity = Some(self.ui_complexity.as_str().to_string());
         mode_changed
     }
 }
@@ -762,6 +766,7 @@ pub enum PendingAction {
         group: String,
     },
     SaveSettings(Box<SettingsUpdate>),
+    SetUiComplexity(youtube_client_lib::UiComplexity),
     UpdateYtDlp,
     SignOut,
     ExportSubscriptionsOpml,

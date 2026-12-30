@@ -168,6 +168,11 @@ impl YoutubeGuiApp {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: initial_theme.clone(),
+            ui_complexity: config
+                .ui_complexity
+                .as_deref()
+                .map(youtube_client_lib::UiComplexity::parse)
+                .unwrap_or_default(),
             active_profile: config
                 .active_profile
                 .clone()
@@ -706,7 +711,7 @@ impl eframe::App for YoutubeGuiApp {
         }
 
         // Optional Collapsible Left Navigation Sidebar (`Ctrl+B` or `☰` button)
-        let (show_sidebar, active_dl_count) = {
+        let (show_sidebar, active_dl_count, ui_complexity) = {
             let s = lock_state(&self.state);
             let active_dls = s
                 .downloads
@@ -718,29 +723,39 @@ impl eframe::App for YoutubeGuiApp {
                     )
                 })
                 .count();
-            (s.pro.show_sidebar, active_dls)
+            (
+                s.pro.show_sidebar
+                    && s.ui_complexity
+                        .at_least(youtube_client_lib::UiComplexity::Moderate),
+                active_dls,
+                s.ui_complexity,
+            )
         };
         if !is_login && show_sidebar {
             egui::SidePanel::left("pro_left_nav_sidebar")
                 .resizable(false)
                 .exact_width(185.0)
                 .show(ctx, |ui| {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("👤 {active_profile}"))
-                                .strong()
-                                .color(egui::Color32::from_rgb(135, 205, 255)),
-                        );
-                        if youtube_client_lib::is_portable_mode() {
+                    if ui_complexity.at_least(youtube_client_lib::UiComplexity::Expert) {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("🎒 Portable")
-                                    .small()
-                                    .color(egui::Color32::from_rgb(130, 235, 160)),
+                                egui::RichText::new(format!("👤 {active_profile}"))
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(135, 205, 255)),
                             );
-                        }
-                    });
-                    ui.separator();
+                            if youtube_client_lib::is_portable_mode() {
+                                ui.label(
+                                    egui::RichText::new("🎒 Portable")
+                                        .small()
+                                        .color(egui::Color32::from_rgb(130, 235, 160)),
+                                );
+                            }
+                        });
+                        ui.separator();
+                    } else {
+                        ui.add_space(6.0);
+                    }
                     let nav_rows = [
                         (
                             matches!(
@@ -806,9 +821,11 @@ impl eframe::App for YoutubeGuiApp {
                         }
                         ui.add_space(2.0);
                     }
-                    ui.separator();
-                    if ui.button("🪟 Toggle Mini-Player").clicked() {
-                        action = PendingAction::ToggleMiniPlayerMode;
+                    if ui_complexity.at_least(youtube_client_lib::UiComplexity::Expert) {
+                        ui.separator();
+                        if ui.button("🪟 Toggle Mini-Player").clicked() {
+                            action = PendingAction::ToggleMiniPlayerMode;
+                        }
                     }
                 });
         }
@@ -816,10 +833,11 @@ impl eframe::App for YoutubeGuiApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             if !matches!(current_view, View::Login) {
                 ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(show_sidebar, "☰")
-                        .on_hover_text("Toggle Left Navigation Sidebar (Ctrl+B)")
-                        .clicked()
+                    if ui_complexity.at_least(youtube_client_lib::UiComplexity::Moderate)
+                        && ui
+                            .selectable_label(show_sidebar, "☰")
+                            .on_hover_text("Toggle Left Navigation Sidebar (Ctrl+B)")
+                            .clicked()
                     {
                         action = PendingAction::ToggleSidebar;
                     }
@@ -875,20 +893,22 @@ impl eframe::App for YoutubeGuiApp {
                             };
                         }
                     }
-                    if ui
-                        .button("⚡ Commands")
-                        .on_hover_text("Open Quick Commands Palette (Ctrl+K)")
-                        .clicked()
-                    {
-                        self.command_palette_open = true;
-                        self.command_palette_query.clear();
-                    }
-                    if ui
-                        .button("❓")
-                        .on_hover_text("Keyboard Shortcuts Cheat-Sheet (?)")
-                        .clicked()
-                    {
-                        self.shortcuts_modal_open = !self.shortcuts_modal_open;
+                    if ui_complexity.at_least(youtube_client_lib::UiComplexity::Expert) {
+                        if ui
+                            .button("⚡ Commands")
+                            .on_hover_text("Open Quick Commands Palette (Ctrl+K)")
+                            .clicked()
+                        {
+                            self.command_palette_open = true;
+                            self.command_palette_query.clear();
+                        }
+                        if ui
+                            .button("❓")
+                            .on_hover_text("Keyboard Shortcuts Cheat-Sheet (?)")
+                            .clicked()
+                        {
+                            self.shortcuts_modal_open = !self.shortcuts_modal_open;
+                        }
                     }
 
                     // Global live status pills (Heuristic 1: Visibility of System Status)
@@ -919,6 +939,42 @@ impl eframe::App for YoutubeGuiApp {
                             action = PendingAction::GoToSettings;
                         }
                     }
+
+                    // Quick UI complexity tier switcher (Basic / Moderate / Expert)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button(
+                            egui::RichText::new(format!("{} ▾", ui_complexity.badge()))
+                                .small()
+                                .color(pal.text_secondary),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new("Interface Complexity")
+                                        .small()
+                                        .strong()
+                                        .color(pal.text_muted),
+                                );
+                                ui.separator();
+                                for tier in youtube_client_lib::UiComplexity::ALL {
+                                    let selected = ui_complexity == tier;
+                                    if ui
+                                        .selectable_label(selected, tier.badge())
+                                        .on_hover_text(tier.description())
+                                        .clicked()
+                                    {
+                                        if !selected {
+                                            action = PendingAction::SetUiComplexity(tier);
+                                        }
+                                        ui.close_menu();
+                                    }
+                                }
+                            },
+                        )
+                        .response
+                        .on_hover_text(format!(
+                            "Interface mode: {} — click to switch between Basic, Moderate, and Expert",
+                            ui_complexity.label()
+                        ));
+                    });
 
                     // Inline Search Suggestions & Recent Searches Popover (Heuristic 6: Recognition)
                     if response.has_focus() {
@@ -1051,7 +1107,9 @@ impl eframe::App for YoutubeGuiApp {
                     {
                         action = PendingAction::GoToNewVideos;
                     }
-                    if active_profile != "default" {
+                    if active_profile != "default"
+                        && ui_complexity.at_least(youtube_client_lib::UiComplexity::Expert)
+                    {
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(format!("👤 {active_profile}"))
@@ -1071,32 +1129,34 @@ impl eframe::App for YoutubeGuiApp {
                     {
                         action = PendingAction::LoadPlaylists;
                     }
-                    ui.add_space(8.0);
-                    let on_library = matches!(current_view, View::Library);
-                    if ui
-                        .selectable_label(on_library, "📁 Library")
-                        .on_hover_text("Browse downloaded offline MP4 & MP3 files (Alt+4)")
-                        .clicked()
-                    {
-                        action = PendingAction::GoToLibrary;
-                    }
-                    ui.add_space(8.0);
-                    let on_downloads = matches!(current_view, View::Downloads);
-                    if ui
-                        .selectable_label(on_downloads, "⬇ Downloads")
-                        .on_hover_text("Manage active, failed, and completed downloads (Alt+8)")
-                        .clicked()
-                    {
-                        action = PendingAction::GoToDownloads;
-                    }
-                    ui.add_space(8.0);
-                    let on_history = matches!(current_view, View::History);
-                    if ui
-                        .selectable_label(on_history, "⏱ History")
-                        .on_hover_text("View & resume watched videos (Alt+5)")
-                        .clicked()
-                    {
-                        action = PendingAction::GoToHistory;
+                    if ui_complexity.at_least(youtube_client_lib::UiComplexity::Moderate) {
+                        ui.add_space(8.0);
+                        let on_library = matches!(current_view, View::Library);
+                        if ui
+                            .selectable_label(on_library, "📁 Library")
+                            .on_hover_text("Browse downloaded offline MP4 & MP3 files (Alt+4)")
+                            .clicked()
+                        {
+                            action = PendingAction::GoToLibrary;
+                        }
+                        ui.add_space(8.0);
+                        let on_downloads = matches!(current_view, View::Downloads);
+                        if ui
+                            .selectable_label(on_downloads, "⬇ Downloads")
+                            .on_hover_text("Manage active, failed, and completed downloads (Alt+8)")
+                            .clicked()
+                        {
+                            action = PendingAction::GoToDownloads;
+                        }
+                        ui.add_space(8.0);
+                        let on_history = matches!(current_view, View::History);
+                        if ui
+                            .selectable_label(on_history, "⏱ History")
+                            .on_hover_text("View & resume watched videos (Alt+5)")
+                            .clicked()
+                        {
+                            action = PendingAction::GoToHistory;
+                        }
                     }
                     ui.add_space(8.0);
                     let on_settings = matches!(current_view, View::Settings);
@@ -1702,6 +1762,7 @@ mod gui_coverage_tests {
             show_queue_drawer: false,
             pending_auto_action: None,
             active_theme: "dark".to_string(),
+            ui_complexity: youtube_client_lib::UiComplexity::Moderate,
             active_profile: "default".to_string(),
             channel_speeds: HashMap::new(),
             last_feed_refresh: None,

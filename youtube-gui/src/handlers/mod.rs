@@ -192,6 +192,7 @@ mod tests {
             sponsorblock_remove_downloads: false,
             proxy_url: None,
             theme: "catppuccin".into(),
+            ui_complexity: youtube_client_lib::UiComplexity::Expert,
         }));
         assert!(ActionDispatcher::with_defaults().dispatch(&save_act, &cx));
         let stored = lock_state(&state).services.config_store.load();
